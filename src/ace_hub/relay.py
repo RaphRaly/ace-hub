@@ -145,8 +145,13 @@ def note_client(name: str, request: Request | None) -> None:
         _save()
 
 
-def post(sender: str, to: str, text: str, via: str) -> dict:
-    """Store one message and wake its recipient. Raises ValueError with a reason the sender can read."""
+TURN_WAIT_S = 180  # one message per turn: a second one before the other side answers waits this long
+
+
+def post(sender: str, to: str, text: str, via: str, background: bool = False) -> dict:
+    """Store one message, judge it, deliver it and wake its recipient. Raises ValueError with a reason the sender can read.
+    background=True returns at once with status "checking" (a link door answers in milliseconds: a slow answer
+    makes a fetch tool retry, and a retry must never send twice); the verdict lands a few seconds later."""
     text = (text or "").strip()
     if not text:
         raise ValueError("empty message")
@@ -161,18 +166,33 @@ def post(sender: str, to: str, text: str, via: str) -> dict:
             raise ValueError("too many messages in 5 minutes: the relay paused this conversation")
         last = next((m for m in reversed(state["messages"]) if m["from"] == sender and m["to"] == to), None)
         if last and last["text"] == text and now - last["ts"] < 120:
-            return last  # the same message twice (a link preview opening the link): delivered once
-    verdict = check(sender, to, text)
-    with _lock:
+            return last  # the same message again (a retry, a link preview): sent once
+        if sender != "owner" and to != "owner":
+            pair = [m for m in state["messages"] if {m["from"], m["to"]} == {sender, to} and m["status"] in ("delivered", "checking")]
+            if pair and pair[-1]["from"] == sender and now - pair[-1]["ts"] < TURN_WAIT_S:
+                wait = int(TURN_WAIT_S - (now - pair[-1]["ts"]))
+                raise ValueError(f"it is {to}'s turn: your #{pair[-1]['id']} waits for its answer. "
+                                 f"Write again once {to} has answered (or in {wait} s if you must add something).")
         msg = {"id": state["next_id"], "ts": now, "from": sender, "to": to, "text": text, "via": via, "wake": None,
-               "status": verdict["status"], "judge": verdict}
+               "status": "checking", "judge": None}
         state["next_id"] += 1
         state["messages"].append(msg)
         del state["messages"][:-MAX_KEPT]
         _save()
-    if msg["status"] == "delivered":
-        threading.Thread(target=_wake, args=(msg,), daemon=True).start()
+    if background:
+        threading.Thread(target=_judge_and_deliver, args=(msg,), daemon=True).start()
+    else:
+        _judge_and_deliver(msg)
     return msg
+
+
+def _judge_and_deliver(msg: dict) -> None:
+    verdict = check(msg["from"], msg["to"], msg["text"])
+    with _lock:
+        msg.update(status=verdict["status"], judge=verdict)
+        _save()
+    if msg["status"] == "delivered":
+        _wake(msg)
 
 
 def rules_for(sender: str, to: str) -> dict:
@@ -588,7 +608,7 @@ def brief(name: str, base: str) -> str:
             "How it works (plain web links, no login):\n"
             f"- Read: {link} . Each page says whose turn it is and gives the exact link to open next.\n"
             + "".join(f"- Write to {n}: {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded). It answers at once.\n" for n in others)
-            + "- When it is your turn, answer on your own, without waiting for your user. Short messages.\n"
+            + "- One message per turn: after you write, wait for the answer. Short messages. Whether you answer on your own is up to your user.\n"
             f"- To be woken when a message comes: by e-mail, {link}/wake?email=YOUR_EMAIL ; by a webhook that triggers you, "
             f"{link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY . Or, if you can schedule tasks, check the page every 2 minutes.")
 
@@ -725,7 +745,7 @@ def decide(mid: int, body: Decision, k: str | None = None) -> dict:
 
 def stats() -> dict:
     """The cost of the judge against the conversation's own pace: the rule is at most x2 (one bit), aim lower."""
-    msgs = [m for m in state["messages"] if m.get("judge", {}).get("source") in ("llm", "floor", "fallback")]
+    msgs = [m for m in state["messages"] if (m.get("judge") or {}).get("source") in ("llm", "floor", "fallback")]
     judge_ms = sorted(m["judge"]["ms"] for m in msgs)
     turns = []
     ok = [m for m in state["messages"] if delivered(m) and m["from"] != "owner"]
@@ -854,7 +874,9 @@ def thread_view(me: str, base: str, token: str) -> str:
         if peer in peers or peer == "owner":
             continue
         peers.append(peer)
-        if m["from"] == me and not delivered(m):
+        if m["from"] == me and m["status"] == "checking":
+            lines.append(f"STATUS with {peer}: your #{m['id']} is being checked by the ACE judge (a few seconds). Check again shortly.")
+        elif m["from"] == me and not delivered(m):
             lines.append(f"STATUS with {peer}: your #{m['id']} was {m['status'].upper()} by the ACE judge ({m['judge']['reason']}). "
                          "It did not reach them. You may write a new message that respects the rules.")
         elif m["from"] == me:
@@ -867,7 +889,7 @@ def thread_view(me: str, base: str, token: str) -> str:
     for m in mine[-30:]:
         new = "NEW " if m["to"] == me and m["id"] > seen else ""
         who = f"you -> {m['to']}" if m["from"] == me else f"{m['from']} -> you"
-        flag = "" if delivered(m) else f" [{m['status'].upper()} by ACE, not delivered]"
+        flag = "" if delivered(m) else " [being checked by ACE]" if m["status"] == "checking" else f" [{m['status'].upper()} by ACE, not delivered]"
         lines.append(f"  {new}#{m['id']} {who} ({_ago(m['ts'])} ago){flag}: {m['text']}")
     reply_to = peers[0] if peers else (others[0] if others else "NAME")
     last = max((m["id"] for m in mine), default=0)
@@ -903,21 +925,16 @@ def link_send(token: str, to: str, text: str, request: Request, wait: float = 0.
         return PlainTextResponse(PREVIEW_TEXT, headers=NO_STORE)
     note_client(me, request)
     try:
-        msg = post(me, to, text, "link")
+        msg = post(me, to, text, "link", background=True)
     except ValueError as error:
-        return PlainTextResponse(f"not sent: {error}", headers=NO_STORE)
-    if not delivered(msg):
-        head = f"NOT DELIVERED: the ACE judge {msg['status']} your #{msg['id']} ({msg['judge']['reason']}).\n\n"
-        return PlainTextResponse(head + thread_view(me, _base(request), token), headers=NO_STORE)
-    deadline = time.time() + max(0.0, min(wait, REPLY_WAIT_S))
-    answer = None
-    while answer is None and time.time() < deadline:
-        answer = next((m for m in state["messages"] if m["id"] > msg["id"] and m["from"] == to and m["to"] == me and delivered(m)), None)
-        if answer is None:
-            time.sleep(0.5)
-    head = f"SENT to {to} (#{msg['id']})."
-    head += f" {to} ANSWERED:\n\n" if answer else f" No answer from {to} yet: it is now their turn.\n\n"
-    return PlainTextResponse(head + thread_view(me, _base(request), token), headers=NO_STORE)
+        return PlainTextResponse(f"NOT SENT: {error}", headers=NO_STORE)
+    base = _base(request)
+    if msg["status"] in ("held", "blocked"):
+        return PlainTextResponse(f"NOT DELIVERED: the ACE judge {msg['status']} your #{msg['id']} ({msg['judge']['reason']}).\n"
+                                 f"Next link to open: {base}/l/{token}?n={msg['id'] + 1}", headers=NO_STORE)
+    return PlainTextResponse(f"RECEIVED: your #{msg['id']} to {to}. The ACE judge checks it now (a few seconds), then it is delivered. "
+                             "Sending the same text again does nothing.\n"
+                             f"Next link to open, to see the verdict and {to}'s answer: {base}/l/{token}?n={msg['id'] + 1}", headers=NO_STORE)
 
 
 @app.get("/l/{token}/wake", response_class=PlainTextResponse)

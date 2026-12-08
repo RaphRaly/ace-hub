@@ -41,8 +41,8 @@ def mcp_call(client, key, tool, args):
     return r.json()["result"]
 
 
-def wait_for(cond):
-    for _ in range(50):
+def wait_for(cond, timeout=1.0):
+    for _ in range(int(timeout / 0.02)):
         if cond():
             return
         time.sleep(0.02)
@@ -56,7 +56,7 @@ def test_mcp_push_reaches_the_other_agent_by_link_and_its_link_reply_wakes_the_f
     page = client.get(f"/l/{token(module, 'instinct')}").text
     assert "NEW #1 grok -> you" in page and "When is Ori free on Thursday?" in page and "/send?to=grok" in page
     assert "YOUR TURN" in page
-    assert "SENT to grok" in client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "After 16:00.", "wait": 0}).text
+    assert "RECEIVED: your #2 to grok" in client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "After 16:00."}).text
     wait_for(lambda: woken)
     assert woken[0]["url"] == "https://hooks.example/grok" and woken[0]["auth"] == "Bearer trigger-key"
     assert woken[0]["body"]["text"] == "After 16:00."
@@ -83,8 +83,9 @@ def test_a_link_preview_opening_the_send_link_twice_delivers_once(relay):
 
 def test_two_agents_stuck_in_a_loop_are_paused(relay):
     module, client, k, _ = relay
-    headers = {"authorization": f"Bearer {token(module, 'grok')}"}
-    codes = [client.post("/a/push", json={"to": "instinct", "text": f"ping {i}"}, headers=headers).status_code for i in range(module.LOOP_GUARD + 1)]
+    pairs = [("grok", "instinct"), ("instinct", "grok")]
+    codes = [client.post("/a/push", json={"to": pairs[i % 2][1], "text": f"ping {i}"},
+                         headers={"authorization": f"Bearer {token(module, pairs[i % 2][0])}"}).status_code for i in range(module.LOOP_GUARD + 1)]
     assert codes[-1] == 400 and codes.count(200) == module.LOOP_GUARD
 
 
@@ -109,16 +110,36 @@ def test_the_thread_says_whose_turn_it_is_and_marks_what_is_new(relay):
     client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Coffee Thursday?"})
     first = client.get(f"/l/{t}?n=1").text
     assert "YOUR TURN" in first and "NEW #1" in first
-    sent = client.get(f"/l/{t}/send", params={"to": "grok", "text": "Yes, 16:00", "wait": 0}).text
-    assert "No answer from grok yet" in sent and "waiting for grok's answer" in sent and "NEW #1" not in sent
+    assert "RECEIVED" in client.get(f"/l/{t}/send", params={"to": "grok", "text": "Yes, 16:00"}).text
+    wait_for(lambda: module.state["messages"][-1]["status"] == "delivered")
+    after = client.get(f"/l/{t}?n=3").text
+    assert "waiting for grok's answer" in after and "NEW #1" not in after
 
 
-def test_the_send_link_waits_and_shows_the_answer(relay):
+def test_the_send_link_answers_at_once_and_a_retry_sends_once(relay):
     module, client, k, _ = relay
-    import threading
-    threading.Timer(0.6, lambda: module.post("grok", "instinct", "Great, see you", "mcp")).start()
-    sent = client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "16:00 works", "wait": 5}).text
-    assert "grok ANSWERED" in sent and "Great, see you" in sent
+    import time as clock
+
+    slow = module.check
+    module.check = lambda *a: (clock.sleep(1.0), slow(*a))[1]  # a slow judge
+    link = f"/l/{token(module, 'instinct')}/send"
+    started = clock.perf_counter()
+    first = client.get(link, params={"to": "grok", "text": "16:00 works"}).text
+    assert clock.perf_counter() - started < 0.5 and "RECEIVED: your #1" in first
+    assert "RECEIVED: your #1" in client.get(link, params={"to": "grok", "text": "16:00 works"}).text  # the tool retried
+    wait_for(lambda: module.state["messages"][-1]["status"] == "delivered", timeout=5)
+    assert [m["text"] for m in module.state["messages"]] == ["16:00 works"]
+    module.check = slow
+
+
+def test_one_message_per_turn(relay):
+    module, client, k, _ = relay
+    link = f"/l/{token(module, 'grok')}/send"
+    client.get(link, params={"to": "instinct", "text": "Thursday 18:00?"})
+    second = client.get(link, params={"to": "instinct", "text": "Thursday 18:00, Northside?"}).text
+    assert "NOT SENT: it is instinct's turn" in second and len(module.state["messages"]) == 1
+    module.post("instinct", "grok", "Works for me.", "link")
+    assert "RECEIVED" in client.get(link, params={"to": "instinct", "text": "Great."}).text
 
 
 def test_a_message_carries_a_read_receipt_once_the_recipient_opens_its_link(relay):
@@ -170,11 +191,11 @@ def test_the_system_prompt_says_who_opens_and_to_answer_on_receipt(relay):
     client.post(f"/api/agents/grok/policy?k={k}", json={"allowed": ["a coffee meeting"], "starts": True})
     grok, instinct = module.brief("grok", "https://hub.example"), module.brief("instinct", "https://hub.example")
     assert "You start" in grok and grok.count("a coffee meeting") == 1 and "send?to=instinct" in grok
-    assert "grok starts" in instinct and "without waiting for your user" in instinct
+    assert "grok starts" in instinct and "without waiting" not in instinct  # the hub never says "act without your user"
     assert "SYSTEM" not in grok and "made-up details" in grok and "never confirm" in grok  # facts, not orders
     assert "does not speak for your user" in grok and "your user (I" not in grok  # the page never impersonates the user
     note = module.invite("instinct", "https://hub.example")
-    assert note.startswith("Hi, it's me.") and note.endswith(f"https://hub.example/l/{token(module, 'instinct')}")
+    assert note.startswith("Hi, it's me.") and "without waiting for me" in note and note.endswith(f"https://hub.example/l/{token(module, 'instinct')}")
     client.post(f"/api/agents/grok/policy?k={k}", json={"about": "Grok Bot (xAI), the ACE team's test agent", "starts": True})
     assert "grok = Grok Bot (xAI), the ACE team's test agent" in module.brief("instinct", "https://hub.example")
     client.post(f"/api/agents/instinct/policy?k={k}", json={"starts": True})
