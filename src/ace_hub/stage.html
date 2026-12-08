@@ -26,7 +26,7 @@
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
   .dot.off { background: var(--blocked); }
 
-  main { overflow: auto; padding: 0 32px; scroll-behavior: smooth; }
+  main { overflow: auto; padding: 0 32px; }
   .cols, .row { display: grid; grid-template-columns: 1fr 190px 1fr; column-gap: 20px; }
   .cols { position: sticky; top: 0; z-index: 2; background: var(--paper); padding: 12px 0 8px; box-shadow: 0 8px 8px -8px rgba(16, 41, 44, .18); }
   .who { font: 700 22px/1.2 var(--latin); }
@@ -190,7 +190,7 @@ function render(s) {
       <div class="stamp ${m.status}${fresh}">${WORD[m.status] || m.status}<span class="ms">${secs(j.ms)}</span></div>${why}</div>`;
   }).join("") + (s.closed || []).map((c) => `<div class="left">${esc(s.agents[c.by]?.label || c.by)} עזב את השיחה עם ${esc(s.agents[c.by === c.a ? c.b : c.a]?.label || "")}. שום הודעה לא עוברת ביניהם יותר.</div>`).join("") : `<div class="empty">עוד אין הודעות. ברגע שסוכן כותב, ההודעה עוברת כאן דרך השופט.</div>`;
   msgs.forEach((m) => seen.add(`${m.id}:${m.status}`));
-  const bottom = () => { $("#main").scrollTop = $("#main").scrollHeight; };
+  const bottom = () => $("#main").scrollTo({ top: $("#main").scrollHeight, behavior: "instant" });
   bottom(); requestAnimationFrame(bottom); document.fonts?.ready.then(bottom);
 }
 
