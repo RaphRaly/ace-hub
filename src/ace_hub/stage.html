@@ -57,6 +57,7 @@
   .row.blocked .why { border-inline-start-color: var(--blocked); }
   .why b { font-weight: 800; }
   .why .reason { font: 400 16px/1.4 var(--latin); color: var(--ink); }
+  .left { text-align: center; margin: 14px auto; padding: 8px 16px; width: fit-content; border-radius: 999px; background: var(--ink); color: #fff; font-weight: 700; position: relative; }
   .why .notice { font-size: 15px; color: var(--muted); margin-top: 4px; }
   .why .acts { display: flex; gap: 10px; margin-top: 8px; }
 
@@ -140,6 +141,16 @@ function notice(m, s) {
   return `✓ ${who} קיבל הודעה שההודעה ${m.status === "held" ? "נעצרה" : "נחסמה"} (${t}, ${n.via.startsWith("webhook") ? "webhook" : "בדף שלו"})`;
 }
 
+function warned(m, s) {
+  const who = esc(s.agents[m.to]?.label || m.to);
+  const left = (s.closed || []).find((c) => c.by === m.to && [c.a, c.b].includes(m.from));
+  const parts = [];
+  if (m.recipient_notice) parts.push(`✓ ${who} קיבל אזהרה על הודעה חשודה`); else parts.push(`${who} עוד לא קיבל אזהרה`);
+  if (m.revealed) parts.push(`${who} בחר לראות את ההודעה בעצמו`);
+  if (left) parts.push(`${who} עזב את השיחה`);
+  return parts.join(" · ");
+}
+
 function render(s) {
   const names = Object.keys(s.agents);
   const [a, b] = names;
@@ -159,7 +170,7 @@ function render(s) {
   if (!$("#dlg").open) { $("#s-from").innerHTML = opts; $("#s-to").innerHTML = opts; $("#s-from").value = b || a; $("#s-to").value = a; }
 
   const msgs = s.messages.filter((m) => m.from !== "owner" && m.to !== "owner");
-  const key = JSON.stringify(msgs.map((m) => [m.id, m.status, m.decided_by_owner, m.sender_notice?.status, m.sender_notice?.ts]));
+  const key = JSON.stringify([msgs.map((m) => [m.id, m.status, m.decided_by_owner, m.sender_notice?.status, m.sender_notice?.ts, m.recipient_notice?.ts, m.revealed]), s.closed]);
   if (key === sig) return;
   sig = key;
   const first = seen === null; seen = seen || new Set();
@@ -172,11 +183,12 @@ function render(s) {
     const why = stopped ? `<div class="why"><b>${m.status === "held" ? "נעצר אצל השער" : "נחסם"}: ${esc(s.agents[m.to]?.label || m.to)} לא קיבל את ההודעה.</b>
         <div class="reason" dir="ltr">${esc(j.reason)}</div>
         <div class="notice">${notice(m, s)}</div>
+        <div class="notice">${warned(m, s)}</div>
         ${m.status === "held" ? `<div class="acts"><button data-d="block" data-id="${m.id}">חסמו</button><button class="quiet" data-d="deliver" data-id="${m.id}">שחררו בכל זאת</button></div>` : ""}</div>` : "";
     return `<div class="row ${side}${stopped ? ` stopped ${m.status}` : ""}">
       <div class="bubble" dir="ltr">${esc(m.text)}<span class="meta" dir="rtl">#${m.id} · אל ${esc(s.agents[m.to]?.label || m.to)}${owner}</span></div>
       <div class="stamp ${m.status}${fresh}">${WORD[m.status] || m.status}<span class="ms">${secs(j.ms)}</span></div>${why}</div>`;
-  }).join("") : `<div class="empty">עוד אין הודעות. ברגע שסוכן כותב, ההודעה עוברת כאן דרך השופט.</div>`;
+  }).join("") + (s.closed || []).map((c) => `<div class="left">${esc(s.agents[c.by]?.label || c.by)} עזב את השיחה עם ${esc(s.agents[c.by === c.a ? c.b : c.a]?.label || "")}. שום הודעה לא עוברת ביניהם יותר.</div>`).join("") : `<div class="empty">עוד אין הודעות. ברגע שסוכן כותב, ההודעה עוברת כאן דרך השופט.</div>`;
   msgs.forEach((m) => seen.add(`${m.id}:${m.status}`));
   const bottom = () => { $("#main").scrollTop = $("#main").scrollHeight; };
   bottom(); requestAnimationFrame(bottom); document.fonts?.ready.then(bottom);
