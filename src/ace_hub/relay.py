@@ -110,7 +110,8 @@ def _client_of(request: Request | None) -> dict:
     if request is None:
         return {"ua": "unknown", "net": "unknown"}
     ip = request.client.host if request.client else ""
-    net = ".".join(ip.split(".")[:2]) if "." in ip else ":".join(ip.split(":")[:3])
+    # The provider's network, not the exact address: a cloud agent reads from many neighbouring subnets.
+    net = ".".join(ip.split(".")[:2]) if "." in ip else ":".join(ip.split(":")[:2])
     return {"ua": (request.headers.get("user-agent") or "none")[:80], "net": net or "unknown"}
 
 
