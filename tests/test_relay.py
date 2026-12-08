@@ -169,7 +169,7 @@ def test_the_system_prompt_says_who_opens_and_to_answer_on_receipt(relay):
     module, client, k, _ = relay
     client.post(f"/api/agents/grok/policy?k={k}", json={"allowed": ["a coffee meeting"], "starts": True})
     grok, instinct = module.brief("grok", "https://hub.example"), module.brief("instinct", "https://hub.example")
-    assert "YOU OPEN the conversation" in grok and "a coffee meeting" in grok
+    assert "YOU OPEN the conversation" in grok and grok.count("a coffee meeting") == 1 and "send?to=instinct" in grok
     assert "grok opens the conversation" in instinct and "reply as soon as you receive a message" in instinct
     client.post(f"/api/agents/instinct/policy?k={k}", json={"starts": True})
     assert not module.state["agents"]["grok"]["starts"]  # only one agent opens

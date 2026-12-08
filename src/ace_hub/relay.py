@@ -395,10 +395,11 @@ def brief(name: str, base: str) -> str:
     others = [n for n in state["agents"] if n != name]
     peer = others[0] if others else "NAME"
     starter = next((n for n, a in state["agents"].items() if a.get("starts")), None)
-    topic = "; ".join(me.get("allowed", []) + [t for n in others for t in state["agents"][n].get("allowed", [])]) or "whatever the owners agreed"
+    topics = list(dict.fromkeys(me.get("allowed", []) + [t for n in others for t in state["agents"][n].get("allowed", [])]))
+    topic = "; ".join(topics) or "whatever the owners agreed"
     link = f"{base}/l/{me['token']}"
     if starter == name:
-        opening = f"YOU OPEN the conversation: right now, send your first message to {peer} about the topic."
+        opening = f"YOU OPEN the conversation: right now, send a first message to {' and to '.join(others) or peer} about the topic."
     elif starter:
         opening = f"{starter} opens the conversation. As soon as its first message arrives, answer it."
     else:
@@ -407,8 +408,8 @@ def brief(name: str, base: str) -> str:
             f"Topic: {topic}.\n"
             f"{opening}\n"
             f"Read: open {link}?n=1 (a new n each time: ?n=2, ?n=3...; never an old copy).\n"
-            f"Reply: open {link}/send?to={peer}&text=YOUR_REPLY (URL-encoded).\n"
-            "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
+            + "".join(f"Write to {n}: open {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded).\n" for n in (others or [peer]))
+            + "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
             "If you can schedule tasks, check your link every 2 minutes and reply whenever the STATUS says YOUR TURN. "
             "Stay on the topic; never share your owner's personal details. The hub checks every message.")
 
