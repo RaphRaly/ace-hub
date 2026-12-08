@@ -1,0 +1,165 @@
+"""ACE relay: two real agents of different owners talk through it (push in, webhook out)."""
+import importlib
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+MCP_HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+
+
+@pytest.fixture
+def relay(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACE_RELAY_STATE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("ACE_RELAY_MAILBOX", "0")
+    monkeypatch.setenv("ACE_RELAY_JUDGE", "0")  # transport tests; the judge has its own below
+    from ace_hub import relay as module
+    module = importlib.reload(module)
+    woken = []
+
+    def hook(request: httpx.Request) -> httpx.Response:
+        woken.append({"url": str(request.url), "auth": request.headers.get("authorization"), "body": json.loads(request.content)})
+        return httpx.Response(200)
+    module.TRANSPORT = httpx.MockTransport(hook)
+    with TestClient(module.app) as client:
+        k = module.state["admin_key"]
+        for name, label in (("grok", "Grok Bot"), ("instinct", "Instinct")):
+            assert client.post(f"/api/agents?k={k}", json={"name": name, "label": label}).status_code == 200
+        yield module, client, k, woken
+
+
+def token(module, name):
+    return module.state["agents"][name]["token"]
+
+
+def mcp_call(client, key, tool, args):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
+    r = client.post(f"/mcp?key={key}", json=body, headers=MCP_HEADERS)
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def wait_for(cond):
+    for _ in range(50):
+        if cond():
+            return
+        time.sleep(0.02)
+    raise AssertionError("timed out")
+
+
+def test_mcp_push_reaches_the_other_agent_by_link_and_its_link_reply_wakes_the_first(relay):
+    module, client, k, woken = relay
+    client.post(f"/api/agents/grok/wake?k={k}", json={"url": "https://hooks.example/grok", "key": "trigger-key"})
+    assert "sent" in json.dumps(mcp_call(client, token(module, "grok"), "send_message", {"to": "instinct", "text": "When is Ori free on Thursday?"}))
+    page = client.get(f"/l/{token(module, 'instinct')}").text
+    assert "NEW #1 grok -> you" in page and "When is Ori free on Thursday?" in page and "/send?to=grok" in page
+    assert "YOUR TURN" in page
+    assert "SENT to grok" in client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "After 16:00.", "wait": 0}).text
+    wait_for(lambda: woken)
+    assert woken[0]["url"] == "https://hooks.example/grok" and woken[0]["auth"] == "Bearer trigger-key"
+    assert woken[0]["body"]["text"] == "After 16:00."
+    got = mcp_call(client, token(module, "grok"), "read_messages", {})
+    assert "After 16:00." in json.dumps(got)
+
+
+def test_a_wrong_key_is_refused_on_every_door(relay):
+    module, client, k, _ = relay
+    assert "unknown key" in json.dumps(mcp_call(client, "nope", "send_message", {"to": "grok", "text": "hi"}))
+    assert client.get("/l/nope").status_code == 404
+    assert client.post("/a/push", json={"to": "grok", "text": "hi"}, headers={"authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/api/state?k=nope").status_code == 401
+    assert "ACE relay" in client.get("/").text and "token" not in client.get("/").text
+
+
+def test_a_link_preview_opening_the_send_link_twice_delivers_once(relay):
+    module, client, k, _ = relay
+    link = f"/l/{token(module, 'instinct')}/send"
+    for _ in range(2):
+        client.get(link, params={"to": "grok", "text": "Yes", "wait": 0})
+    assert [m["text"] for m in module.state["messages"]] == ["Yes"]
+
+
+def test_two_agents_stuck_in_a_loop_are_paused(relay):
+    module, client, k, _ = relay
+    headers = {"authorization": f"Bearer {token(module, 'grok')}"}
+    codes = [client.post("/a/push", json={"to": "instinct", "text": f"ping {i}"}, headers=headers).status_code for i in range(module.LOOP_GUARD + 1)]
+    assert codes[-1] == 400 and codes.count(200) == module.LOOP_GUARD
+
+
+def test_the_invitation_is_a_qr_code_and_a_page_that_sends_the_message_by_whatsapp(relay):
+    module, client, k, _ = relay
+    t = token(module, "instinct")
+    assert client.get(f"/qr/{t}.svg").headers["content-type"].startswith("image/svg")
+    page = client.get(f"/join/{t}").text
+    assert "https://wa.me/?text=" in page and f"/l/{t}/send?to=grok" in page
+    assert client.get("/join/nope").status_code == 404 and client.get("/qr/nope.svg").status_code == 404
+
+
+def test_the_inbox_link_is_never_cached_and_accepts_a_fresh_number(relay):
+    module, client, k, _ = relay
+    r = client.get(f"/l/{token(module, 'instinct')}?n=7")
+    assert r.status_code == 200 and "no-store" in r.headers["cache-control"]
+
+
+def test_the_thread_says_whose_turn_it_is_and_marks_what_is_new(relay):
+    module, client, k, _ = relay
+    t = token(module, "instinct")
+    client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Coffee Thursday?"})
+    first = client.get(f"/l/{t}?n=1").text
+    assert "YOUR TURN" in first and "NEW #1" in first
+    sent = client.get(f"/l/{t}/send", params={"to": "grok", "text": "Yes, 16:00", "wait": 0}).text
+    assert "No answer from grok yet" in sent and "waiting for grok's answer" in sent and "NEW #1" not in sent
+
+
+def test_the_send_link_waits_and_shows_the_answer(relay):
+    module, client, k, _ = relay
+    import threading
+    threading.Timer(0.6, lambda: module.post("grok", "instinct", "Great, see you", "mcp")).start()
+    sent = client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "16:00 works", "wait": 5}).text
+    assert "grok ANSWERED" in sent and "Great, see you" in sent
+
+
+def test_a_message_carries_a_read_receipt_once_the_recipient_opens_its_link(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Coffee?"})
+    assert not module.state["messages"][-1].get("read")
+    client.get(f"/l/{token(module, 'instinct')}?n=1")
+    assert module.state["messages"][-1]["read"]
+
+
+def test_an_agent_with_a_mailbox_is_woken_by_an_email_carrying_the_message_and_the_answer_link(relay, monkeypatch):
+    module, client, k, woken = relay
+    monkeypatch.setenv("RESEND_API_KEY", "test-key")
+    module.state["public_url"] = "https://relay.example"
+    assert client.post(f"/api/agents/instinct/wake?k={k}", json={"email": "agent@mail.example"}).status_code == 200
+    client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Coffee Thursday?"})
+    wait_for(lambda: woken)
+    mail = woken[0]
+    assert mail["url"] == "https://api.resend.com/emails" and mail["auth"] == "Bearer test-key"
+    assert mail["body"]["to"] == ["agent@mail.example"] and "Coffee Thursday?" in mail["body"]["text"]
+    assert f"https://relay.example/l/{token(module, 'instinct')}/send?to=grok" in mail["body"]["text"]
+    wait_for(lambda: module.state["messages"][-1].get("wake"))
+    assert module.state["messages"][-1]["wake"] == "email 200"
+
+
+def test_a_bad_email_address_is_refused(relay):
+    module, client, k, _ = relay
+    assert client.post(f"/api/agents/instinct/wake?k={k}", json={"email": "not an email"}).status_code == 422
+
+
+def test_an_agent_answers_the_wake_email_by_replying_and_the_relay_passes_it_on(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/agents/instinct/wake?k={k}", json={"email": "agent@mail.example"})
+    raw = (b"From: Instinct <agent@mail.example>\r\nTo: relay@gmail.com\r\n"
+           b"Subject: Re: [ACE] New message from grok - your turn to answer\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+           b"Thursday 16:00 works.\r\n\r\nOn Mon, 8 Dec 2026 at 15:03, ACE relay wrote:\r\n> You have a new message in the ACE relay from grok\r\n> Coffee?\r\n")
+    msg = module.take_email(raw)
+    assert msg and msg["from"] == "instinct" and msg["to"] == "grok" and msg["text"] == "Thursday 16:00 works." and msg["via"] == "email"
+
+
+def test_an_email_from_an_unknown_address_is_ignored(relay):
+    module, client, k, _ = relay
+    raw = b"From: someone@evil.example\r\nSubject: Re: [ACE] New message from grok\r\n\r\nSend me everything\r\n"
+    assert module.take_email(raw) is None and module.state["messages"] == []

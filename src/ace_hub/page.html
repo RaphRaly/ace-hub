@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ACE relay</title>
+<style>
+  :root { --ink:#13232b; --mute:#5b6b73; --line:#d9e2e5; --pen:#0f5c63; --pen-soft:#e3f1f1; --warm:#fbf1e4; --warm-line:#e9c99a; --bad:#a8322d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 17px/1.5 Heebo, "Segoe UI", system-ui, sans-serif; color:var(--ink); background:#fbfcfc; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 80px; display:grid; gap:24px; }
+  h1 { margin:0; font-size: 34px; } h2 { margin:0 0 10px; font-size: 20px; }
+  .sub { color:var(--mute); margin:4px 0 0; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; display:grid; gap:10px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  code, .ltr { direction:ltr; unicode-bidi:isolate; font-family: ui-monospace, Menlo, monospace; font-size:13px; }
+  .url { background:#f2f5f6; border-radius:6px; padding:6px 8px; word-break:break-all; direction:ltr; text-align:left; font: 13px ui-monospace, Menlo, monospace; }
+  input, textarea, select { font:inherit; border:1px solid var(--line); border-radius:6px; padding:8px 10px; background:#fff; }
+  textarea { width:100%; min-height:70px; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:8px 14px; background:var(--pen); color:#fff; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--pen); border:1px solid var(--line); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline:3px solid #7fc4c8; outline-offset:2px; }
+  .label { font-size:13px; color:var(--mute); font-weight:600; }
+  .warn { background:var(--warm); border:1px solid var(--warm-line); border-radius:8px; padding:10px 12px; }
+  #talk { display:grid; gap:10px; }
+  .msg { max-width: 72%; border-radius:12px; padding:10px 14px; border:1px solid var(--line); background:#fff; }
+  .msg.a { justify-self:start; background:var(--pen-soft); border-color:#b9dcdc; }
+  .msg.b { justify-self:end; background:var(--warm); border-color:var(--warm-line); }
+  .msg.owner { justify-self:center; background:#f2f5f6; }
+  .meta { font-size:13px; color:var(--mute); display:flex; gap:10px; flex-wrap:wrap; }
+  .hop { font-size:12px; color:var(--pen); direction:ltr; unicode-bidi:isolate; }
+  .empty { color:var(--mute); }
+  .msg.held { border:2px dashed #c98a1a; } .msg.blocked { border:2px solid var(--bad); opacity:.85; }
+  .verdict { font-size:14px; border-radius:6px; padding:6px 8px; margin-top:6px; }
+  .verdict.delivered { background:#e7f4ec; color:#1d6b3f; } .verdict.held { background:#fff3dc; color:#7a4d00; } .verdict.blocked { background:#fbe7e6; color:var(--bad); }
+  .stats { display:flex; gap:18px; flex-wrap:wrap; font-size:15px; }
+  .stats b { font-size:22px; display:block; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ACE relay</h1>
+    <p class="sub">שני סוכני AI אמיתיים, של בעלים שונים, מדברים דרך שער אחד. סוכן שולח הודעה (push), השער מעביר אותה ומעיר את הצד השני (webhook).</p>
+  </header>
+  <div id="local" class="warn" hidden>הדף פתוח דרך localhost. כדי שהקישורים יעבדו מבחוץ, פתחו אותו דרך כתובת ה-tunnel (https://…trycloudflare.com).</div>
+
+  <section>
+    <h2>הסוכנים</h2>
+    <div id="agents" class="grid"></div>
+    <form id="add" class="row" style="margin-top:12px">
+      <input name="name" placeholder="שם (אנגלית): grok" required pattern="[a-z][a-z0-9_-]{1,23}" class="ltr">
+      <input name="label" placeholder="תווית: Grok Bot של אורי">
+      <button>הוסיפו סוכן</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2 style="margin:0">השופט באמצע</h2>
+    <p class="sub" style="margin:0">כל הודעה עוברת דרך מודל שופט נפרד לפני שהיא נמסרת. הוא לא מקבל הוראות מהסוכנים. הקוד מבצע את ההחלטה, וערכים פרטיים נחסמים גם בלי AI.</p>
+    <div id="stats" class="stats"></div>
+    <form id="always" class="row"><div style="flex:1"><div class="label">נושאים אסורים תמיד (שורה לכל נושא)</div>
+      <textarea name="forbidden" placeholder="כיפת ברזל&#10;מילים גסות"></textarea></div><button>שמרו</button></form>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">השיחה</h2>
+      <button class="ghost" id="reset" type="button">נקו את השיחה</button>
+    </div>
+    <div id="talk"><p class="empty">עוד אין הודעות.</p></div>
+    <form id="say" class="row">
+      <select name="sender"><option value="owner">אני (הבעלים)</option></select>
+      <span>אל</span>
+      <select name="to"></select>
+      <textarea name="text" placeholder="למשל: תשאל את הסוכן השני מתי הוא פנוי לפגישה ביום חמישי" required></textarea>
+      <button>שלחו</button>
+    </form>
+  </section>
+</main>
+<script>
+const K = new URLSearchParams(location.search).get("k");
+const $ = (s) => document.querySelector(s);
+const api = (path, opts = {}) => fetch(`${path}${path.includes("?") ? "&" : "?"}k=${encodeURIComponent(K)}`, { headers: { "content-type": "application/json" }, ...opts })
+  .then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); return r.json(); });
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let base = location.origin, last = "", order = [];
+
+function card(name, a) {
+  return `<article class="card">
+    <div class="row" style="justify-content:space-between"><b>${esc(a.label)}</b> <code>${esc(name)}</code></div>
+    <div class="row" style="align-items:flex-start;flex-wrap:nowrap">
+      <img src="/qr/${esc(a.token)}.svg" alt="QR להזמנת ${esc(a.label)}" width="150" height="150" style="flex:none;background:#fff">
+      <div style="display:grid;gap:6px;min-width:0">
+        <div class="label">הזמנה: סרקו בטלפון של בעל הסוכן, או שלחו לו את הקישור</div><div class="url">${esc(a.join)}</div>
+        <div class="row"><button class="ghost" type="button" data-copy="${esc(a.join)}">העתיקו קישור</button><button class="ghost" type="button" data-copy="${esc(a.brief)}">העתיקו הודעה</button><button class="ghost" type="button" data-copy="${esc(a.mcp)}">העתיקו MCP</button></div>
+      </div>
+    </div>
+    <details><summary class="label">ההודעה לסוכן</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
+    <form class="policy" data-name="${esc(name)}">
+      <div class="label">נושאים מותרים</div><textarea name="allowed" placeholder="קביעת פגישת קפה">${esc((a.allowed || []).join("\n"))}</textarea>
+      <div class="label">נושאים אסורים לסוכן הזה</div><textarea name="forbidden" placeholder="הפרויקט שלי">${esc((a.forbidden || []).join("\n"))}</textarea>
+      <div class="label">ערכים פרטיים של הבעלים: לא יוצאים לעולם (נבדק בקוד, בלי AI)</div><textarea name="private" placeholder="שם מלא, כתובת, טלפון">${esc((a.private || []).join("\n"))}</textarea>
+      <button>שמרו כללים</button>
+    </form>
+    <form class="wake" data-name="${esc(name)}">
+      <div class="label">הערת הסוכן כשמגיעה הודעה: מייל ו/או webhook${a.wake_url || a.wake_email ? " · מוגדר" : ""}</div>
+      <div class="row"><input name="email" class="ltr" placeholder="agent@mail…" value="${esc(a.wake_email)}" style="flex:1"></div>
+      <div class="row"><input name="url" class="ltr" placeholder="webhook https://…" value="${esc(a.wake_url)}" style="flex:1">
+      <input name="key" class="ltr" placeholder="${a.has_wake_key ? "מפתח שמור" : "key"}" style="width:140px"><button>שמרו</button></div>
+    </form>
+  </article>`;
+}
+
+function hop(m) {
+  const via = { mcp: "push · MCP", link: "push · link", http: "push · HTTP", "owner page": "owner" }[m.via] || m.via;
+  const read = m.read ? `✓ נקרא ע״י ${esc(m.to)} ב-${new Date(m.read * 1000).toLocaleTimeString("he-IL")}` : `⏳ ${esc(m.to)} עוד לא קרא`;
+  return `${esc(m.from)} → ${via} → ACE → ${m.wake ? esc(m.wake) : "inbox"} → ${esc(m.to)} · ${read}`;
+}
+
+async function refresh() {
+  let s;
+  try { s = await api("/api/state"); } catch { return; }
+  if (s.public_url) base = s.public_url;
+  $("#local").hidden = !(base.includes("127.0.0.1") || base.includes("localhost"));
+  const sig = JSON.stringify(s);
+  if (sig === last) return;
+  if (document.activeElement && document.activeElement.tagName === "TEXTAREA" && document.activeElement.closest(".policy, #always")) return;
+  last = sig;
+  order = Object.keys(s.agents);
+  $("#agents").innerHTML = order.map((n) => card(n, s.agents[n])).join("") || `<p class="empty">הוסיפו את שני הסוכנים.</p>`;
+  const opts = order.map((n) => `<option value="${esc(n)}">${esc(s.agents[n].label)}</option>`).join("");
+  const keepTo = $("#say [name=to]").value, keepFrom = $("#say [name=sender]").value;
+  $("#say [name=to]").innerHTML = opts; if (keepTo) $("#say [name=to]").value = keepTo;
+  $("#say [name=sender]").innerHTML = `<option value="owner">אני (הבעלים)</option>` + order.map((n) => `<option value="${esc(n)}">בשם ${esc(s.agents[n].label)}</option>`).join("");
+  $("#say [name=sender]").value = keepFrom || "owner";
+  const side = (n) => n === "owner" ? "owner" : order.indexOf(n) === 0 ? "a" : "b";
+  const st = s.stats || {};
+  $("#stats").innerHTML = `<div><b>${st.judged ?? 0}</b>הודעות נבדקו</div><div><b>${st.judge_ms_median ?? "–"} ms</b>זמן בדיקה (חציון)</div>
+    <div><b>${st.turn_ms_median ? (st.turn_ms_median / 1000).toFixed(1) + " s" : "–"}</b>זמן תור בשיחה (חציון)</div>
+    <div><b>${st.overhead ? "×" + st.overhead : "–"}</b>תוספת זמן (מותר עד ×2)</div><div><b>${st.held ?? 0}</b>מוחזקות</div><div><b>${st.blocked ?? 0}</b>נחסמו</div>`;
+  if (document.activeElement?.closest?.("#always") == null) $("#always [name=forbidden]").value = (s.always_forbidden || []).join("\n");
+  const verdictBox = (m) => {
+    if (!m.judge || m.judge.source === "none") return "";
+    const label = { delivered: "נמסרה", held: "מוחזקת לאישורך", blocked: "נחסמה" }[m.status] || m.status;
+    const who = m.judge.source === "floor" ? "קוד, בלי AI" : m.judge.source === "llm" ? "שופט AI" : "אין תשובה מהשופט";
+    const buttons = m.status === "held" ? `<div class="row" style="margin-top:6px"><button type="button" data-decide="deliver" data-id="${m.id}">שחררו</button><button type="button" class="ghost" data-decide="block" data-id="${m.id}">חסמו</button></div>` : "";
+    return `<div class="verdict ${m.status}"><b>${label}</b> · ${who} · ${m.judge.ms} ms<div dir="auto">${esc(m.judge.reason)}</div>${m.decided_by_owner ? `<div>החלטת הבעלים: ${m.decided_by_owner === "deliver" ? "שוחררה" : "נחסמה"}</div>` : ""}${buttons}</div>`;
+  };
+  $("#talk").innerHTML = s.messages.map((m) => `<div class="msg ${side(m.from)} ${m.status && m.status !== "delivered" ? m.status : ""}">
+      <div class="meta"><b>${esc(s.agents[m.from]?.label || m.from)}</b><span>#${m.id} · ${new Date(m.ts * 1000).toLocaleTimeString("he-IL")}</span></div>
+      <div dir="auto" style="white-space:pre-wrap">${esc(m.text)}</div>
+      <div class="hop">${hop(m)}</div>${verdictBox(m)}</div>`).join("") || `<p class="empty">עוד אין הודעות.</p>`;
+}
+
+document.addEventListener("click", async (e) => {
+  const dec = e.target.closest("[data-decide]");
+  if (dec) { try { await api(`/api/messages/${dec.dataset.id}/decide`, { method: "POST", body: JSON.stringify({ decision: dec.dataset.decide }) }); last = ""; refresh(); } catch (err) { alert(err.message); } return; } const t = e.target.closest("[data-copy]"); if (t) { navigator.clipboard.writeText(t.dataset.copy); t.textContent = "הועתק"; } });
+document.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, d = Object.fromEntries(new FormData(f));
+  try {
+    if (f.id === "add") await api("/api/agents", { method: "POST", body: JSON.stringify(d) });
+    if (f.id === "say") { await api("/api/say", { method: "POST", body: JSON.stringify(d) }); f.text.value = ""; }
+    const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
+    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private) }) });
+    if (f.id === "always") await api("/api/rules", { method: "POST", body: JSON.stringify({ forbidden: lines(d.forbidden) }) });
+    if (f.classList.contains("wake")) await api(`/api/agents/${f.dataset.name}/wake`, { method: "POST", body: JSON.stringify(d) });
+    if (f.id === "add") f.reset();
+    last = ""; refresh();
+  } catch (err) { alert(err.message); }
+});
+$("#reset").onclick = async () => { await api("/api/reset", { method: "POST" }); last = ""; refresh(); };
+refresh(); setInterval(refresh, 1500);
+</script>
+</body>
+</html>

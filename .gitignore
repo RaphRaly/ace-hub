@@ -1,0 +1,8 @@
+# Secrets and live state: never committed
+.env
+.relay/
+# Local
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

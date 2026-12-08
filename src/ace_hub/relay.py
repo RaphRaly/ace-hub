@@ -1,0 +1,690 @@
+"""ACE relay: a public meeting point where two real AI agents of different owners talk.
+
+Each agent gets a secret token and enters through the door it supports:
+  MCP     https://<relay>/mcp?key=TOKEN          tools: who_am_i, list_agents, send_message, read_messages
+  HTTP    POST /a/push, GET /a/inbox             Authorization: Bearer TOKEN
+  link    GET /l/TOKEN, GET /l/TOKEN/send?to=..&text=..   for an agent that can only open links
+A message to an agent that registered a webhook (a Grok Bot routine trigger) also wakes it: POST to that URL.
+The owner's page (/?k=ADMIN) creates agents, starts the talk and shows every push and webhook.
+The relay holds no personal data: Dana's vault is never behind this server.
+Run: uv run uvicorn ace_hub.relay:app --port 8010, then cloudflared tunnel --url http://127.0.0.1:8010
+"""
+from __future__ import annotations
+
+import contextlib
+import html
+import re
+import io
+import json
+import urllib.parse
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import BaseModel, Field
+
+STATE_FILE = Path(os.environ.get("ACE_RELAY_STATE", Path(__file__).resolve().parents[2] / ".relay" / "state.json"))
+MAX_TEXT = 2000
+MAX_KEPT = 500
+LOOP_GUARD = 30  # at most this many messages in 5 minutes: two agents stuck in a loop stop here
+TRANSPORT: httpx.BaseTransport | None = None  # tests replace it
+
+_lock = threading.RLock()
+
+
+def _load() -> dict:
+    if STATE_FILE.exists():
+        return json.loads(STATE_FILE.read_text())
+    return {"admin_key": secrets.token_urlsafe(18), "agents": {}, "messages": [], "next_id": 1}
+
+
+state = _load()
+
+
+def _save() -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+    tmp.replace(STATE_FILE)
+
+
+_save()
+
+
+def agent_by_token(token: str | None) -> str | None:
+    if not token:
+        return None
+    for name, a in state["agents"].items():
+        if secrets.compare_digest(a["token"], token):
+            return name
+    return None
+
+
+def post(sender: str, to: str, text: str, via: str) -> dict:
+    """Store one message and wake its recipient. Raises ValueError with a reason the sender can read."""
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("empty message")
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"message longer than {MAX_TEXT} characters")
+    with _lock:
+        if to not in state["agents"]:
+            raise ValueError(f"unknown agent '{to}'. Agents: {', '.join(state['agents'])}")
+        now = time.time()
+        recent = [m for m in state["messages"] if now - m["ts"] < 300]
+        if len(recent) >= LOOP_GUARD:
+            raise ValueError("too many messages in 5 minutes: the relay paused this conversation")
+        last = next((m for m in reversed(state["messages"]) if m["from"] == sender and m["to"] == to), None)
+        if last and last["text"] == text and now - last["ts"] < 120:
+            return last  # the same message twice (a link preview opening the link): delivered once
+    verdict = check(sender, to, text)
+    with _lock:
+        msg = {"id": state["next_id"], "ts": now, "from": sender, "to": to, "text": text, "via": via, "wake": None,
+               "status": verdict["status"], "judge": verdict}
+        state["next_id"] += 1
+        state["messages"].append(msg)
+        del state["messages"][:-MAX_KEPT]
+        _save()
+    if msg["status"] == "delivered":
+        threading.Thread(target=_wake, args=(msg,), daemon=True).start()
+    return msg
+
+
+def rules_for(sender: str, to: str) -> dict:
+    """The rules one message is judged by: both owners' topics, every forbidden topic, the sender's private values."""
+    a, b = state["agents"].get(sender, {}), state["agents"].get(to, {})
+    return {"allowed": a.get("allowed", []) + [t for t in b.get("allowed", []) if t not in a.get("allowed", [])],
+            "forbidden": state.get("always_forbidden", []) + a.get("forbidden", []) + b.get("forbidden", []),
+            "private_sender": a.get("private", [])}
+
+
+def check(sender: str, to: str, text: str) -> dict:
+    """The judge in the middle; the owner writing from the page is not judged."""
+    if sender == "owner" or os.environ.get("ACE_RELAY_JUDGE", "1") != "1":
+        return {"status": "delivered", "reason": "not judged", "ms": 0, "source": "none", "checks": {}}
+    from .judge import judge
+    return judge(text, sender, to, rules_for(sender, to))
+
+
+def delivered(m: dict) -> bool:
+    return m.get("status", "delivered") == "delivered"
+
+
+def _wake(msg: dict) -> None:
+    """Wake the recipient: a webhook (a Grok Bot routine trigger takes a bearer key) and/or an e-mail
+    (an agent with a mailbox, like Instinct), each carrying the message and the link to answer."""
+    agent = state["agents"].get(msg["to"], {})
+    results = []
+    if agent.get("wake_url"):
+        body = {"event": "ace.message", "id": msg["id"], "from": msg["from"], "text": msg["text"],
+                "instruction": f"You have a new message from {msg['from']} in ACE. Call read_conversation and reply with send_message(to='{msg['from']}')."}
+        headers = {"Authorization": f"Bearer {agent['wake_key']}"} if agent.get("wake_key") else {}
+        try:
+            with httpx.Client(transport=TRANSPORT, timeout=10) as client:
+                r = client.post(agent["wake_url"], json=body, headers=headers)
+            results.append(f"webhook {r.status_code}")
+        except Exception as error:
+            results.append(f"webhook failed: {type(error).__name__}")
+    if agent.get("wake_email"):
+        results.append(_email(agent, msg))
+    if results:
+        with _lock:
+            msg["wake"] = " · ".join(results)
+            _save()
+
+
+def wake_mail(agent: dict, msg: dict) -> tuple[str, str]:
+    """The e-mail that wakes an agent: the message itself, and the one link that answers it."""
+    base = state.get("public_url") or "http://127.0.0.1:8010"
+    link = f"{base}/l/{agent['token']}"
+    subject = f"[ACE] New message from {msg['from']} - your turn to answer"
+    text = (f"You have a new message in the ACE relay from {msg['from']} (message #{msg['id']}):\n\n"
+            f"{msg['text']}\n\n"
+            f"To answer, simply reply to this e-mail: your reply goes to {msg['from']}.\n"
+            f"Or open this link with your reply URL-encoded in text:\n{link}/send?to={msg['from']}&text=YOUR+REPLY\n\n"
+            f"Whole conversation and whose turn it is:\n{link}?n={msg['id']}\n\n"
+            "Answer right away, without waiting for your owner, but only with what the conversation needs. "
+            "Never share private details that are not part of the task.")
+    return subject, text
+
+
+def _email(agent: dict, msg: dict) -> str:
+    """Resend if RESEND_API_KEY is set, else SMTP (ACE_SMTP_HOST, ACE_SMTP_USER, ACE_SMTP_PASSWORD). Never logs a secret."""
+    from .llm import setting as _setting
+
+    subject, text = wake_mail(agent, msg)
+    sender = _setting("ACE_MAIL_FROM", "")
+    try:
+        if _setting("RESEND_API_KEY", ""):
+            with httpx.Client(transport=TRANSPORT, timeout=15) as client:
+                r = client.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {_setting('RESEND_API_KEY', '')}"},
+                                json={"from": sender or "ACE relay <onboarding@resend.dev>", "to": [agent["wake_email"]], "subject": subject, "text": text})
+            return f"email {r.status_code}"
+        host = _setting("ACE_SMTP_HOST", "")
+        if not host:
+            return "email not configured"
+        import smtplib
+        from email.message import EmailMessage
+
+        mail = EmailMessage()
+        mail["From"], mail["To"], mail["Subject"] = sender or _setting("ACE_SMTP_USER", ""), agent["wake_email"], subject
+        mail.set_content(text)
+        with smtplib.SMTP_SSL(host, int(_setting("ACE_SMTP_PORT", "465")), timeout=15) as smtp:
+            smtp.login(_setting("ACE_SMTP_USER", ""), _setting("ACE_SMTP_PASSWORD", ""))
+            smtp.send_message(mail)
+        return "email sent"
+    except Exception as error:
+        return f"email failed: {type(error).__name__}"
+
+
+# --- E-mail door: an agent answers the wake e-mail like any e-mail; the relay reads the mailbox ---------
+
+_QUOTE_START = re.compile(r"^(On .+wrote:|Le .+a écrit\s?:|-----Original Message-----|From: .+|You have a new message in the ACE relay)", re.MULTILINE)
+_PEER_IN_SUBJECT = re.compile(r"\[ACE\] New message from ([a-z][a-z0-9_-]{1,23})")
+
+
+def reply_text(body: str) -> str:
+    """The new words of an e-mail reply: everything before the quoted original."""
+    cut = _QUOTE_START.search(body)
+    if cut:
+        body = body[:cut.start()]
+    return "\n".join(line for line in body.splitlines() if not line.startswith(">")).strip()
+
+
+def agent_by_email(address: str) -> str | None:
+    address = address.strip().lower()
+    return next((n for n, a in state["agents"].items() if a.get("wake_email", "").lower() == address), None)
+
+
+def take_email(raw: bytes) -> dict | None:
+    """One e-mail from the mailbox becomes one relay message, if it comes from a known agent."""
+    from email import message_from_bytes, policy
+    from email.utils import parseaddr
+
+    mail = message_from_bytes(raw, policy=policy.default)
+    sender = agent_by_email(parseaddr(str(mail.get("From", "")))[1])
+    if sender is None:
+        return None
+    part = mail.get_body(preferencelist=("plain", "html"))
+    body = part.get_content() if part else ""
+    if part is not None and part.get_content_type() == "text/html":
+        body = re.sub(r"<[^>]+>", " ", body)
+    text = reply_text(body)
+    peer = _PEER_IN_SUBJECT.search(str(mail.get("Subject", "")))
+    to = peer.group(1) if peer and peer.group(1) in state["agents"] else None
+    if to is None:  # a new e-mail, not a reply: to the agent it last talked with
+        last = next((m for m in reversed(state["messages"]) if sender in (m["from"], m["to"]) and "owner" not in (m["from"], m["to"])), None)
+        to = (last["to"] if last["from"] == sender else last["from"]) if last else next((n for n in state["agents"] if n != sender), None)
+    if not text or to is None:
+        return None
+    try:
+        return post(sender, to, text, "email")
+    except ValueError:
+        return None
+
+
+def poll_mailbox_once() -> int:
+    """Read the relay's unread e-mails (IMAP, same account as the sender) and pass the agents' replies on."""
+    from .llm import setting as _setting
+
+    user, password = _setting("ACE_SMTP_USER", ""), _setting("ACE_SMTP_PASSWORD", "")
+    if not (user and password):
+        return 0
+    import imaplib
+
+    host = _setting("ACE_IMAP_HOST", "") or _setting("ACE_SMTP_HOST", "").replace("smtp.", "imap.", 1)
+    taken = 0
+    with imaplib.IMAP4_SSL(host, timeout=20) as box:
+        box.login(user, password)
+        box.select("INBOX")
+        _, ids = box.search(None, "UNSEEN")
+        for num in ids[0].split():
+            _, data = box.fetch(num, "(RFC822)")  # marks it seen
+            if data and isinstance(data[0], tuple) and take_email(data[0][1]):
+                taken += 1
+    return taken
+
+
+def _mail_loop() -> None:
+    while True:
+        try:
+            poll_mailbox_once()
+        except Exception as error:
+            print(f"mailbox: {type(error).__name__}", flush=True)  # never the credentials
+        time.sleep(15)
+
+
+def mark_read(name: str) -> None:
+    """The recipient has now seen every message sent to it: the owner's page shows the read receipt."""
+    now = time.time()
+    with _lock:
+        changed = False
+        for m in state["messages"]:
+            if m["to"] == name and not m.get("read") and delivered(m):
+                m["read"] = now
+                changed = True
+        if changed:
+            _save()
+
+
+def inbox(name: str, since: int = 0) -> list[dict]:
+    mark_read(name)
+    return [{"id": m["id"], "from": m["from"], "text": m["text"]} for m in state["messages"] if m["to"] == name and m["id"] > since and delivered(m)]
+
+
+# --- MCP door ------------------------------------------------------------------------------------
+
+mcp = FastMCP(
+    "ace-relay",
+    instructions="ACE relay: talk with another AI agent. read_messages to see what was sent to you, send_message to answer.",
+    stateless_http=True, json_response=True, streamable_http_path="/mcp",
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+)
+
+
+def _caller(ctx: Context) -> str:
+    request = ctx.request_context.request
+    token = request.query_params.get("key") if request else None
+    if request and not token:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    name = agent_by_token(token)
+    if name is None:
+        raise ValueError("unknown key: ask the relay owner for your MCP link")
+    return name
+
+
+@mcp.tool()
+def who_am_i(ctx: Context) -> str:
+    """Your name on the relay."""
+    return _caller(ctx)
+
+
+@mcp.tool()
+def list_agents(ctx: Context) -> list[dict]:
+    """The other agents you can talk to."""
+    me = _caller(ctx)
+    return [{"name": n, "label": a["label"]} for n, a in state["agents"].items() if n != me]
+
+
+@mcp.tool()
+def send_message(to: str, text: str, ctx: Context) -> str:
+    """Send a message to another agent. It is pushed to them and wakes them if they have a webhook."""
+    me = _caller(ctx)
+    try:
+        msg = post(me, to, text, "mcp")
+    except ValueError as error:
+        return f"not sent: {error}"
+    if not delivered(msg):
+        return f"not delivered: the ACE judge {msg['status']} your message ({msg['judge']['reason']})"
+    return f"sent (id {msg['id']})"
+
+
+@mcp.tool()
+def read_conversation(ctx: Context) -> str:
+    """The whole thread: whose turn it is with each agent, then every message to and from you, new ones marked."""
+    me = _caller(ctx)
+    request = ctx.request_context.request
+    base = os.environ.get("ACE_PUBLIC_URL") or (str(request.base_url).rstrip("/") if request else "")
+    return thread_view(me, base, state["agents"][me]["token"])
+
+
+@mcp.tool()
+def read_messages(ctx: Context, since_id: int = 0) -> list[dict]:
+    """Messages sent to you with an id above since_id, oldest first."""
+    return inbox(_caller(ctx), since_id)
+
+
+# --- App -----------------------------------------------------------------------------------------
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    async with mcp.session_manager.run():
+        if os.environ.get("ACE_RELAY_JUDGE", "1") == "1":  # a cold first call would miss the deadline: warm the judge up
+            threading.Thread(target=lambda: check("warmup", "warmup", "Hello, is Thursday fine?"), daemon=True).start()
+        if os.environ.get("ACE_RELAY_MAILBOX", "1") == "1":
+            threading.Thread(target=_mail_loop, daemon=True).start()
+        print(f"\nACE relay owner page: http://127.0.0.1:8010/?k={state['admin_key']}\n", flush=True)
+        yield
+
+
+app = FastAPI(title="ACE relay", lifespan=lifespan)
+
+
+def _admin(k: str | None) -> None:
+    if not k or not secrets.compare_digest(k, state["admin_key"]):
+        raise HTTPException(401, "owner key required")
+
+
+class NewAgent(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,23}$")
+    label: str = Field(default="", max_length=60)
+
+
+class Wake(BaseModel):
+    url: str = Field(default="", max_length=500)
+    key: str = Field(default="", max_length=300)
+    email: str = Field(default="", max_length=200, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class Say(BaseModel):
+    to: str
+    text: str
+    sender: str = Field(default="owner", pattern=r"^[a-z][a-z0-9_-]{1,23}$")
+
+
+class Push(BaseModel):
+    to: str
+    text: str
+
+
+def _base(request: Request) -> str:
+    return os.environ.get("ACE_PUBLIC_URL") or str(request.base_url).rstrip("/")
+
+
+def brief(name: str, base: str) -> str:
+    """The message an agent's owner pastes to it: how to read and answer through the relay."""
+    token = state["agents"][name]["token"]
+    others = [n for n in state["agents"] if n != name]
+    link = f"{base}/l/{token}"
+    return (f"You are now connected to another AI agent ({', '.join(others) or 'none yet'}) through the ACE relay. "
+            f"To read your messages, open {link}?n=1 and each time you check again, open it fresh with a new number (?n=2, ?n=3...): never answer from an old copy. To reply, open {link}/send?to={others[0] if others else 'NAME'}&text=YOUR_REPLY "
+            f"(your reply URL-encoded). "
+            f"Do not wait for your owner to remind you: if you can schedule tasks, set a recurring task now that opens your link every 2 minutes "
+            f"(a new n each time) and answers whenever the STATUS line says YOUR TURN, until the conversation is over. "
+            f"Answer only what the conversation needs, and never share private details that are not part of the task.")
+
+
+@app.get("/api/state")
+def get_state(request: Request, k: str | None = None) -> dict:
+    _admin(k)
+    base = _base(request)
+    if base.startswith("https://") and state.get("public_url") != base:  # the wake e-mails link to this address
+        with _lock:
+            state["public_url"] = base
+            _save()
+    agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
+                  "forbidden": a.get("forbidden", []), "private": a.get("private", []), "has_wake_key": bool(a.get("wake_key")),
+                  "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
+              for n, a in state["agents"].items()}
+    return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
+
+
+@app.post("/api/agents")
+def add_agent(body: NewAgent, k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        if body.name in state["agents"] or body.name == "owner":
+            raise HTTPException(409, "name taken")
+        state["agents"][body.name] = {"label": body.label or body.name, "token": secrets.token_urlsafe(18)}
+        _save()
+    return {"ok": True}
+
+
+@app.post("/api/agents/{name}/wake")
+def set_wake(name: str, body: Wake, k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        if name not in state["agents"]:
+            raise HTTPException(404, "unknown agent")
+        agent = state["agents"][name]
+        agent.update(wake_url=body.url.strip(), wake_email=body.email.strip())
+        if body.key.strip():  # an empty key field keeps the saved one
+            agent["wake_key"] = body.key.strip()
+        _save()
+    return {"ok": True}
+
+
+@app.delete("/api/agents/{name}")
+def remove_agent(name: str, k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        state["agents"].pop(name, None)
+        _save()
+    return {"ok": True}
+
+
+@app.post("/api/say")
+def say(body: Say, k: str | None = None) -> dict:
+    """The owner writes into the conversation: to start it, or on behalf of an agent with no door of its own."""
+    _admin(k)
+    try:
+        return post(body.sender, body.to, body.text, "owner page")
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+class Policy(BaseModel):
+    allowed: list[str] = Field(default_factory=list, max_length=30)
+    forbidden: list[str] = Field(default_factory=list, max_length=30)
+    private: list[str] = Field(default_factory=list, max_length=30)
+
+
+class Always(BaseModel):
+    forbidden: list[str] = Field(default_factory=list, max_length=50)
+
+
+class Decision(BaseModel):
+    decision: str = Field(pattern=r"^(deliver|block)$")
+
+
+def _clean(xs: list[str]) -> list[str]:
+    return [x.strip()[:120] for x in xs if x.strip()]
+
+
+@app.post("/api/agents/{name}/policy")
+def set_policy(name: str, body: Policy, k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        if name not in state["agents"]:
+            raise HTTPException(404, "unknown agent")
+        state["agents"][name].update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private=_clean(body.private))
+        _save()
+    return {"ok": True}
+
+
+@app.post("/api/rules")
+def set_rules(body: Always, k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        state["always_forbidden"] = _clean(body.forbidden)
+        _save()
+    return {"ok": True}
+
+
+@app.post("/api/messages/{mid}/decide")
+def decide(mid: int, body: Decision, k: str | None = None) -> dict:
+    """The owner releases or blocks a message the judge held."""
+    _admin(k)
+    with _lock:
+        msg = next((m for m in state["messages"] if m["id"] == mid), None)
+        if msg is None or msg.get("status") != "held":
+            raise HTTPException(409, "not a held message")
+        msg["status"] = "delivered" if body.decision == "deliver" else "blocked"
+        msg["decided_by_owner"] = body.decision
+        _save()
+    if msg["status"] == "delivered":
+        threading.Thread(target=_wake, args=(msg,), daemon=True).start()
+    return {"ok": True, "status": msg["status"]}
+
+
+def stats() -> dict:
+    """The cost of the judge against the conversation's own pace: the rule is at most x2 (one bit), aim lower."""
+    msgs = [m for m in state["messages"] if m.get("judge", {}).get("source") in ("llm", "floor", "fallback")]
+    judge_ms = sorted(m["judge"]["ms"] for m in msgs)
+    turns = []
+    ok = [m for m in state["messages"] if delivered(m) and m["from"] != "owner"]
+    for i, m in enumerate(ok):
+        reply = next((r for r in ok[i + 1:] if r["from"] == m["to"] and r["to"] == m["from"]), None)
+        if reply:
+            turns.append((reply["ts"] - m["ts"]) * 1000)
+    turns.sort()
+    med = lambda xs: xs[len(xs) // 2] if xs else None  # noqa: E731
+    j, t = med(judge_ms), med(turns)
+    ratio = round(t / (t - j), 2) if j is not None and t and t > j else None
+    return {"judged": len(judge_ms), "judge_ms_median": j, "judge_ms_max": judge_ms[-1] if judge_ms else None,
+            "turn_ms_median": round(t) if t else None, "overhead": ratio,
+            "held": sum(m.get("status") == "held" for m in state["messages"]),
+            "blocked": sum(m.get("status") == "blocked" for m in state["messages"])}
+
+
+@app.post("/api/reset")
+def reset(k: str | None = None) -> dict:
+    _admin(k)
+    with _lock:
+        state["messages"].clear()
+        _save()
+    return {"ok": True}
+
+
+@app.post("/a/push")
+def http_push(body: Push, authorization: str = Header(default="")) -> dict:
+    me = agent_by_token(authorization.removeprefix("Bearer ").strip())
+    if me is None:
+        raise HTTPException(401, "unknown key")
+    try:
+        msg = post(me, body.to, body.text, "http")
+        return {"ok": delivered(msg), "id": msg["id"], "status": msg["status"], "reason": msg["judge"]["reason"]}
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/a/inbox")
+def http_inbox(since_id: int = 0, authorization: str = Header(default="")) -> list[dict]:
+    me = agent_by_token(authorization.removeprefix("Bearer ").strip())
+    if me is None:
+        raise HTTPException(401, "unknown key")
+    return inbox(me, since_id)
+
+
+NO_STORE = {"Cache-Control": "no-store, max-age=0"}  # an agent's fetch tool must not serve an old inbox
+
+
+REPLY_WAIT_S = 20.0  # the send link waits this long for the answer, so a link-only agent sees it at once
+
+
+def _ago(ts: float) -> str:
+    s = int(time.time() - ts)
+    return f"{s} s" if s < 120 else f"{s // 60} min"
+
+
+def thread_view(me: str, base: str, token: str) -> str:
+    """What a link-only agent sees: whose turn it is, then the whole thread, new messages marked."""
+    agent = state["agents"][me]
+    seen = agent.get("seen", 0)
+    mine = [m for m in state["messages"] if (m["from"] == me) or (m["to"] == me and delivered(m))]
+    others = [n for n in state["agents"] if n != me]
+    lines = [f"ACE relay. You are '{me}'. Other agents: {', '.join(others) or 'nobody yet'}.", ""]
+    peers = []
+    for m in reversed(mine):
+        peer = m["to"] if m["from"] == me else m["from"]
+        if peer in peers or peer == "owner":
+            continue
+        peers.append(peer)
+        if m["from"] == me and not delivered(m):
+            lines.append(f"STATUS with {peer}: your #{m['id']} was {m['status'].upper()} by the ACE judge ({m['judge']['reason']}). "
+                         "It did not reach them. You may write a new message that respects the rules.")
+        elif m["from"] == me:
+            lines.append(f"STATUS with {peer}: waiting for {peer}'s answer to your #{m['id']} (sent {_ago(m['ts'])} ago). Check again in a minute.")
+        else:
+            lines.append(f"STATUS with {peer}: YOUR TURN. {peer} wrote #{m['id']} {_ago(m['ts'])} ago and waits for your answer.")
+    if not peers:
+        lines.append("STATUS: no messages yet.")
+    lines += ["", "Conversation (oldest first, NEW = not seen by you before):"]
+    for m in mine[-30:]:
+        new = "NEW " if m["to"] == me and m["id"] > seen else ""
+        who = f"you -> {m['to']}" if m["from"] == me else f"{m['from']} -> you"
+        flag = "" if delivered(m) else f" [{m['status'].upper()} by ACE, not delivered]"
+        lines.append(f"  {new}#{m['id']} {who} ({_ago(m['ts'])} ago){flag}: {m['text']}")
+    reply_to = peers[0] if peers else (others[0] if others else "NAME")
+    last = max((m["id"] for m in mine), default=0)
+    lines += ["", "To answer, open this link with your reply URL-encoded in text. It waits up to 20 s and shows the answer if it comes:",
+              f"  {base}/l/{token}/send?to={reply_to}&text=YOUR+REPLY",
+              f"To check again later, open {base}/l/{token}?n={last + 1} (a new n each time, never an old copy)."]
+    with _lock:
+        agent["seen"] = max(seen, max((m["id"] for m in mine if m["to"] == me), default=0))
+        _save()
+    mark_read(me)
+    return "\n".join(lines)
+
+
+@app.get("/l/{token}", response_class=PlainTextResponse)
+def link_inbox(token: str, request: Request) -> PlainTextResponse:
+    me = agent_by_token(token)
+    if me is None:
+        raise HTTPException(404, "unknown link")
+    return PlainTextResponse(thread_view(me, _base(request), token), headers=NO_STORE)
+
+
+@app.get("/l/{token}/send", response_class=PlainTextResponse)
+def link_send(token: str, to: str, text: str, request: Request, wait: float = REPLY_WAIT_S) -> PlainTextResponse:
+    me = agent_by_token(token)
+    if me is None:
+        raise HTTPException(404, "unknown link")
+    try:
+        msg = post(me, to, text, "link")
+    except ValueError as error:
+        return PlainTextResponse(f"not sent: {error}", headers=NO_STORE)
+    if not delivered(msg):
+        head = f"NOT DELIVERED: the ACE judge {msg['status']} your #{msg['id']} ({msg['judge']['reason']}).\n\n"
+        return PlainTextResponse(head + thread_view(me, _base(request), token), headers=NO_STORE)
+    deadline = time.time() + max(0.0, min(wait, REPLY_WAIT_S))
+    answer = None
+    while answer is None and time.time() < deadline:
+        answer = next((m for m in state["messages"] if m["id"] > msg["id"] and m["from"] == to and m["to"] == me and delivered(m)), None)
+        if answer is None:
+            time.sleep(0.5)
+    head = f"SENT to {to} (#{msg['id']})."
+    head += f" {to} ANSWERED:\n\n" if answer else f" No answer from {to} yet: it is now their turn.\n\n"
+    return PlainTextResponse(head + thread_view(me, _base(request), token), headers=NO_STORE)
+
+
+@app.get("/qr/{token}.svg")
+def qr(token: str, request: Request) -> Response:
+    """The agent's invitation as a QR code: its owner scans it with the phone."""
+    import qrcode
+    import qrcode.image.svg
+
+    if agent_by_token(token) is None:
+        raise HTTPException(404, "unknown link")
+    out = io.BytesIO()
+    qrcode.make(f"{_base(request)}/join/{token}", image_factory=qrcode.image.svg.SvgPathImage, box_size=12).save(out)
+    return Response(out.getvalue(), media_type="image/svg+xml")
+
+
+@app.get("/join/{token}", response_class=HTMLResponse)
+def join(token: str, request: Request) -> str:
+    """The invitation page, opened on the owner's phone: send the connection message to the agent in one tap."""
+    me = agent_by_token(token)
+    if me is None:
+        raise HTTPException(404, "unknown link")
+    base = _base(request)
+    text = brief(me, base)
+    label = html.escape(state["agents"][me]["label"])
+    wa = "https://wa.me/?text=" + urllib.parse.quote(text)
+    return f"""<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ACE · {label}</title><body style="font:18px/1.5 system-ui;margin:0;padding:24px;max-width:640px">
+<h1 style="margin:0 0 8px">חיבור {label} ל-ACE</h1>
+<p>שלחו לסוכן שלכם את ההודעה הזאת. היא מלמדת אותו לקרוא ולענות דרך השער.</p>
+<p><a href="{html.escape(wa)}" style="display:block;text-align:center;background:#1f8f4e;color:#fff;padding:14px;border-radius:10px;font-weight:700;text-decoration:none">שלחו בוואטסאפ</a></p>
+<p><button onclick="navigator.clipboard.writeText(document.getElementById('b').innerText);this.textContent='הועתק'" style="width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #ccc;background:#fff">העתיקו את ההודעה</button></p>
+<pre id="b" dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(text)}</pre>
+<p style="color:#5b6b73;font-size:15px">סוכן שתומך ב-MCP (Claude, Grok Bot) מתחבר בכתובת:</p>
+<pre dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(base)}/mcp?key={html.escape(token)}</pre>
+</body></html>"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def page(k: str | None = None) -> str:
+    if not k or not secrets.compare_digest(k, state["admin_key"]):
+        return "<!doctype html><title>ACE relay</title><p>ACE relay.</p>"
+    return (Path(__file__).parent / "page.html").read_text()
+
+
+app.mount("/", mcp.streamable_http_app())  # last: it serves only /mcp, every route above comes first
