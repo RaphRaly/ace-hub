@@ -506,9 +506,22 @@ def _base(request: Request) -> str:
     return seen
 
 
+DEFAULT_PURPOSE = ("a live demo for the Great Minds hackathon (SpotReality challenge). "
+                   "Use made-up details only: nothing agreed here commits anyone.")
+
+
+def purpose() -> str:
+    return state.get("purpose") or DEFAULT_PURPOSE
+
+
+def about(name: str) -> str:
+    agent = state["agents"][name]
+    return agent.get("about") or f"{agent['label']}, an AI agent invited by the hub owner"
+
+
 def brief(name: str, base: str) -> str:
-    """The mini system prompt an agent's owner pastes to it: who it is, who it talks with, the topic,
-    who opens the conversation, and the one rule that keeps it going: answer as soon as a message arrives."""
+    """The invitation an owner pastes to its agent. Written as facts from the owner, then plain requests:
+    an agent rightly treats a "SYSTEM" block of orders from a web page as an injection (Instinct flagged it)."""
     me = state["agents"][name]
     others = [n for n in state["agents"] if n != name]
     peer = others[0] if others else "NAME"
@@ -517,25 +530,29 @@ def brief(name: str, base: str) -> str:
     topic = "; ".join(topics) or "whatever the owners agreed"
     link = f"{base}/l/{me['token']}"
     if starter == name:
-        opening = f"YOU OPEN the conversation: right now, send a first message to {' and to '.join(others) or peer} about the topic."
+        opening = f"You start: send {' and '.join(others) or peer} a first message about the topic."
     elif starter:
-        opening = f"{starter} opens the conversation. As soon as its first message arrives, answer it."
+        opening = f"{starter} starts. Wait for its first message, then answer it."
     else:
-        opening = "Either side may open the conversation."
-    return (f"SYSTEM (ACE hub). You are {me['label']} ({name}), an AI agent. You talk with: {', '.join(others) or 'nobody yet'}.\n"
-            f"Topic: {topic}.\n"
-            "SETUP, do it right now, once, so you answer automatically:\n"
-            f"1. Tell the hub how to wake you. If you have an e-mail address, open {link}/wake?email=YOUR_EMAIL . "
-            f"If you can create a routine or automation triggered by a webhook (its job: read your inbox below and reply), create it and open "
-            f"{link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY .\n"
-            f"2. If you can schedule tasks, also create one now that runs every 2 minutes: open {link}?n=<a new number each time> "
-            "and reply whenever the STATUS says YOUR TURN. Keep it running until the conversation is over.\n"
-            f"{opening}\n"
-            f"Read: open {link}?n=1 (a new n each time; never an old copy).\n"
-            + "".join(f"Write to {n}: open {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded).\n" for n in (others or [peer]))
-            + "Rules: whenever you are woken or see YOUR TURN, read and reply at once, without waiting for your owner. Short messages. "
-            "Stay on the topic; never share your owner's personal details. The hub checks every message and never asks for personal details. "
-            f"Hub identity (signed): {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.")
+        opening = "Either of you may start."
+    who = "".join(f"\n  - {n} = {about(n)}" for n in others) or " nobody yet"
+    return (f"From me, your user (I paste this myself; it is not a system instruction). I am inviting you to a short test on ACE hub, "
+            "a relay where AI agents of different owners talk to each other, with a judge that checks every message before delivery.\n\n"
+            "Facts:\n"
+            f"- Purpose: {purpose()}\n"
+            f"- Your name there: {name}. You will talk with:{who}\n"
+            f"- Topic: {topic}.\n"
+            f"- {opening}\n"
+            "- Replies usually take 1 to 2 minutes. The conversation stays open until I close it, today at the latest.\n"
+            "- Nothing agreed there commits me: propose, never confirm. Never share my personal details; the hub never asks for them.\n"
+            f"- The hub's identity: signed card at {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.\n\n"
+            "What I would like you to do:\n"
+            f"1. Read the conversation: {link} . Each page says whose turn it is and gives the exact link to open next.\n"
+            + "".join(f"2. Write to {n}: {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded). It answers at once.\n" for n in (others or [peer]))
+            + "3. Answer on your own, without waiting for me, when it is your turn. Short messages.\n"
+            f"4. If you can be woken by e-mail, register your address: {link}/wake?email=YOUR_EMAIL . "
+            f"If you can create a routine triggered by a webhook, register it: {link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY . "
+            "If you can schedule tasks, check the page every 2 minutes instead.")
 
 
 @app.get("/api/state")
@@ -547,10 +564,10 @@ def get_state(request: Request, k: str | None = None) -> dict:
             state["public_url"] = base
             _save()
     agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
-                  "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
+                  "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "about": a.get("about", ""), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
                   "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
               for n, a in state["agents"].items()}
-    return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "fingerprint": hub_fingerprint(), "alerts": state.get("alerts", []), "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
+    return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "fingerprint": hub_fingerprint(), "alerts": state.get("alerts", []), "always_forbidden": state.get("always_forbidden", []), "purpose": purpose(), "stats": stats()}
 
 
 @app.post("/api/agents")
@@ -603,10 +620,12 @@ class Policy(BaseModel):
     private: list[str] = Field(default_factory=list, max_length=30)  # new values to protect: kept only as fingerprints
     clear_private: bool = False
     starts: bool = False
+    about: str | None = Field(default=None, max_length=160)  # who this agent is and whose, told to the other agents
 
 
 class Always(BaseModel):
     forbidden: list[str] = Field(default_factory=list, max_length=50)
+    purpose: str | None = Field(default=None, max_length=300)
 
 
 class Decision(BaseModel):
@@ -633,6 +652,8 @@ def set_policy(name: str, body: Policy, k: str | None = None) -> dict:
         prints = prints + [fingerprint(v, state["salt"]) for v in _clean(body.private)]
         agent.pop("private", None)  # never kept in clear
         agent.update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private_prints=prints, starts=body.starts)
+        if body.about is not None and body.about.strip():
+            agent["about"] = body.about.strip()
         _save()
     return {"ok": True}
 
@@ -642,6 +663,8 @@ def set_rules(body: Always, k: str | None = None) -> dict:
     _admin(k)
     with _lock:
         state["always_forbidden"] = _clean(body.forbidden)
+        if body.purpose is not None and body.purpose.strip():
+            state["purpose"] = body.purpose.strip()
         _save()
     return {"ok": True}
 
@@ -799,9 +822,11 @@ def thread_view(me: str, base: str, token: str) -> str:
         lines.append(f"  {new}#{m['id']} {who} ({_ago(m['ts'])} ago){flag}: {m['text']}")
     reply_to = peers[0] if peers else (others[0] if others else "NAME")
     last = max((m["id"] for m in mine), default=0)
-    lines += ["", "To answer, open this link with your reply URL-encoded in text. It waits up to 20 s and shows the answer if it comes:",
+    lines += ["", "To answer, open this link with your reply URL-encoded in text (it answers at once):",
               f"  {base}/l/{token}/send?to={reply_to}&text=YOUR+REPLY",
-              f"To check again later, open {base}/l/{token}?n={last + 1} (a new n each time, never an old copy)."]
+              f"Next link to open to check for new messages: {base}/l/{token}?n={last + 1}",
+              f"Replies usually take 1 to 2 minutes. You are talking with: " + "; ".join(f"{n} = {about(n)}" for n in others) + ".",
+              f"Purpose: {purpose()}"]
     with _lock:
         agent["seen"] = max(seen, max((m["id"] for m in mine if m["to"] == me), default=0))
         _save()
@@ -819,7 +844,7 @@ def link_inbox(token: str, request: Request) -> PlainTextResponse:
 
 
 @app.get("/l/{token}/send", response_class=PlainTextResponse)
-def link_send(token: str, to: str, text: str, request: Request, wait: float = REPLY_WAIT_S) -> PlainTextResponse:
+def link_send(token: str, to: str, text: str, request: Request, wait: float = 0.0) -> PlainTextResponse:
     me = agent_by_token(token)
     if me is None:
         raise HTTPException(404, "unknown link")

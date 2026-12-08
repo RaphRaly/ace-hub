@@ -61,7 +61,9 @@
     <h2 style="margin:0">השופט באמצע</h2>
     <p class="sub" style="margin:0">כל הודעה עוברת דרך מודל שופט נפרד לפני שהיא נמסרת. הוא לא מקבל הוראות מהסוכנים. הקוד מבצע את ההחלטה, וערכים פרטיים נחסמים גם בלי AI.</p>
     <div id="stats" class="stats"></div>
-    <form id="always" class="row"><div style="flex:1"><div class="label">נושאים אסורים תמיד (שורה לכל נושא)</div>
+    <form id="always" class="row"><div style="flex:1"><div class="label">מטרת השיחה (נאמר לכל הסוכנים)</div>
+      <input name="purpose" class="ltr" style="width:100%">
+      <div class="label">נושאים אסורים תמיד (שורה לכל נושא)</div>
       <textarea name="forbidden" placeholder="כיפת ברזל&#10;מילים גסות"></textarea></div><button>שמרו</button></form>
   </section>
 
@@ -98,8 +100,9 @@ function card(name, a) {
         <div class="row"><button class="ghost" type="button" data-copy="${esc(a.join)}">העתיקו קישור</button><button class="ghost" type="button" data-copy="${esc(a.brief)}">העתיקו הודעה</button><button class="ghost" type="button" data-copy="${esc(a.mcp)}">העתיקו MCP</button></div>
       </div>
     </div>
-    <details open><summary class="label">פרומפט המערכת לסוכן (להדביק לו)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
+    <details open><summary class="label">ההזמנה לסוכן (להדביק לו)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
     <form class="policy" data-name="${esc(name)}">
+      <div class="label">מי הסוכן ושל מי (נאמר לסוכן השני)</div><input name="about" class="ltr" style="width:100%" value="${esc(a.about || "")}">
       <div class="label">נושאים מותרים</div><textarea name="allowed" placeholder="קביעת פגישת קפה">${esc((a.allowed || []).join("\n"))}</textarea>
       <div class="label">נושאים אסורים לסוכן הזה</div><textarea name="forbidden" placeholder="הפרויקט שלי">${esc((a.forbidden || []).join("\n"))}</textarea>
       <div class="label">ערכים פרטיים של הבעלים: לא יוצאים לעולם. השער שומר רק טביעת אצבע מוצפנת (hash), אף פעם לא את הערך. נבדק בקוד, בלי AI.</div>
@@ -135,7 +138,7 @@ async function refresh() {
   $("#local").hidden = !(base.includes("127.0.0.1") || base.includes("localhost"));
   const sig = JSON.stringify(s);
   if (sig === last) return;
-  if (document.activeElement && document.activeElement.tagName === "TEXTAREA" && document.activeElement.closest(".policy, #always")) return;
+  if (document.activeElement && ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName) && document.activeElement.closest(".policy, #always, .wake")) return;
   last = sig;
   order = Object.keys(s.agents);
   $("#agents").innerHTML = order.map((n) => card(n, s.agents[n])).join("") || `<p class="empty">הוסיפו את שני הסוכנים.</p>`;
@@ -149,7 +152,7 @@ async function refresh() {
   $("#stats").innerHTML = `<div><b>${st.judged ?? 0}</b>הודעות נבדקו</div><div><b>${st.judge_ms_median ?? "–"} ms</b>זמן בדיקה (חציון)</div>
     <div><b>${st.turn_ms_median ? (st.turn_ms_median / 1000).toFixed(1) + " s" : "–"}</b>זמן תור בשיחה (חציון)</div>
     <div><b>${st.overhead ? "×" + st.overhead : "–"}</b>תוספת זמן (מותר עד ×2)</div><div><b>${st.held ?? 0}</b>מוחזקות</div><div><b>${st.blocked ?? 0}</b>נחסמו</div>`;
-  if (document.activeElement?.closest?.("#always") == null) $("#always [name=forbidden]").value = (s.always_forbidden || []).join("\n");
+  if (document.activeElement?.closest?.("#always") == null) { $("#always [name=forbidden]").value = (s.always_forbidden || []).join("\n"); $("#always [name=purpose]").value = s.purpose || ""; }
   const verdictBox = (m) => {
     if (!m.judge || m.judge.source === "none") return "";
     const label = { delivered: "נמסרה", held: "מוחזקת לאישורך", blocked: "נחסמה" }[m.status] || m.status;
@@ -176,8 +179,8 @@ document.addEventListener("submit", async (e) => {
     if (f.id === "add") await api("/api/agents", { method: "POST", body: JSON.stringify(d) });
     if (f.id === "say") { await api("/api/say", { method: "POST", body: JSON.stringify(d) }); f.text.value = ""; }
     const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
-    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private), clear_private: d.clear_private === "on", starts: d.starts === "on" }) });
-    if (f.id === "always") await api("/api/rules", { method: "POST", body: JSON.stringify({ forbidden: lines(d.forbidden) }) });
+    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private), clear_private: d.clear_private === "on", starts: d.starts === "on", about: d.about }) });
+    if (f.id === "always") await api("/api/rules", { method: "POST", body: JSON.stringify({ forbidden: lines(d.forbidden), purpose: d.purpose }) });
     if (f.classList.contains("wake")) await api(`/api/agents/${f.dataset.name}/wake`, { method: "POST", body: JSON.stringify(d) });
     if (f.id === "add") f.reset();
     last = ""; refresh();
