@@ -109,7 +109,7 @@ function card(name, a) {
       <button>שמרו כללים</button>
     </form>
     <form class="wake" data-name="${esc(name)}">
-      <div class="label">הערת הסוכן כשמגיעה הודעה: מייל ו/או webhook${a.wake_url || a.wake_email ? " · מוגדר" : ""}</div>
+      <div class="label">הערת הסוכן כשמגיעה הודעה: מייל ו/או webhook${a.wake_url || a.wake_email ? " · מוגדר" : " · עוד לא: הסוכן ירשום את עצמו מהפרומפט"}</div>
       <div class="row"><input name="email" class="ltr" placeholder="agent@mail…" value="${esc(a.wake_email)}" style="flex:1"></div>
       <div class="row"><input name="url" class="ltr" placeholder="webhook https://…" value="${esc(a.wake_url)}" style="flex:1">
       <input name="key" class="ltr" placeholder="${a.has_wake_key ? "מפתח שמור" : "key"}" style="width:140px"><button>שמרו</button></div>

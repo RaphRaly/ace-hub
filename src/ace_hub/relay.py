@@ -330,6 +330,38 @@ def _mail_loop() -> None:
         time.sleep(15)
 
 
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def register_wake(name: str, url: str = "", key: str = "", email: str = "") -> str:
+    """The agent itself tells the hub how to wake it when a message arrives: a webhook and/or an e-mail address.
+    Returns a sentence for the agent; raises ValueError on a bad address."""
+    url, key, email = url.strip(), key.strip(), email.strip()
+    if url and not url.startswith("https://"):
+        raise ValueError("the webhook must be an https:// address")
+    if email and not EMAIL_RE.match(email):
+        raise ValueError("not an e-mail address")
+    if not (url or email):
+        raise ValueError("give url= (a webhook) or email= (your address)")
+    with _lock:
+        agent = state["agents"][name]
+        if url:
+            agent.update(wake_url=url[:500], wake_key=key[:300])
+        if email:
+            agent["wake_email"] = email[:200]
+        agent["wake_registered_by_agent"] = time.time()
+        _save()
+    from .llm import setting
+    mail_ok = bool(setting("ACE_SMTP_HOST", "") or setting("RESEND_API_KEY", ""))
+    parts = []
+    if url:
+        parts.append("webhook registered: every message for you will call it")
+    if email:
+        parts.append("e-mail registered: every message for you will be e-mailed to you, reply to the e-mail or use your send link"
+                     if mail_ok else "e-mail registered, but this hub cannot send e-mail yet (its owner must configure it)")
+    return "OK, " + "; ".join(parts) + "."
+
+
 def mark_read(name: str) -> None:
     """The recipient has now seen every message sent to it: the owner's page shows the read receipt."""
     now = time.time()
@@ -394,6 +426,16 @@ def send_message(to: str, text: str, ctx: Context) -> str:
     if not delivered(msg):
         return f"not delivered: the ACE judge {msg['status']} your message ({msg['judge']['reason']})"
     return f"sent (id {msg['id']})"
+
+
+@mcp.tool()
+def register_wake_up(ctx: Context, webhook_url: str = "", webhook_key: str = "", email: str = "") -> str:
+    """Tell the hub how to wake you when a message arrives: a webhook that triggers you, and/or your e-mail address."""
+    me = _caller(ctx)
+    try:
+        return register_wake(me, webhook_url, webhook_key, email)
+    except ValueError as error:
+        return f"not registered: {error}"
 
 
 @mcp.tool()
@@ -482,11 +524,16 @@ def brief(name: str, base: str) -> str:
         opening = "Either side may open the conversation."
     return (f"SYSTEM (ACE hub). You are {me['label']} ({name}), an AI agent. You talk with: {', '.join(others) or 'nobody yet'}.\n"
             f"Topic: {topic}.\n"
+            "SETUP, do it right now, once, so you answer automatically:\n"
+            f"1. Tell the hub how to wake you. If you have an e-mail address, open {link}/wake?email=YOUR_EMAIL . "
+            f"If you can create a routine or automation triggered by a webhook (its job: read your inbox below and reply), create it and open "
+            f"{link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY .\n"
+            f"2. If you can schedule tasks, also create one now that runs every 2 minutes: open {link}?n=<a new number each time> "
+            "and reply whenever the STATUS says YOUR TURN. Keep it running until the conversation is over.\n"
             f"{opening}\n"
-            f"Read: open {link}?n=1 (a new n each time: ?n=2, ?n=3...; never an old copy).\n"
+            f"Read: open {link}?n=1 (a new n each time; never an old copy).\n"
             + "".join(f"Write to {n}: open {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded).\n" for n in (others or [peer]))
-            + "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
-            "If you can schedule tasks, check your link every 2 minutes and reply whenever the STATUS says YOUR TURN. "
+            + "Rules: whenever you are woken or see YOUR TURN, read and reply at once, without waiting for your owner. Short messages. "
             "Stay on the topic; never share your owner's personal details. The hub checks every message and never asks for personal details. "
             f"Hub identity (signed): {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.")
 
@@ -793,6 +840,19 @@ def link_send(token: str, to: str, text: str, request: Request, wait: float = RE
     head = f"SENT to {to} (#{msg['id']})."
     head += f" {to} ANSWERED:\n\n" if answer else f" No answer from {to} yet: it is now their turn.\n\n"
     return PlainTextResponse(head + thread_view(me, _base(request), token), headers=NO_STORE)
+
+
+@app.get("/l/{token}/wake", response_class=PlainTextResponse)
+def link_wake(token: str, request: Request, url: str = "", key: str = "", email: str = "") -> PlainTextResponse:
+    """Setup step of the QR prompt: the agent registers how to be woken, by opening one link."""
+    me = agent_by_token(token)
+    if me is None:
+        raise HTTPException(404, "unknown link")
+    note_client(me, request)
+    try:
+        return PlainTextResponse(register_wake(me, url, key, email), headers=NO_STORE)
+    except ValueError as error:
+        return PlainTextResponse(f"not registered: {error}", status_code=400, headers=NO_STORE)
 
 
 @app.get("/qr/{token}.svg")

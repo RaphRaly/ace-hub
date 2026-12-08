@@ -170,6 +170,20 @@ def test_the_system_prompt_says_who_opens_and_to_answer_on_receipt(relay):
     client.post(f"/api/agents/grok/policy?k={k}", json={"allowed": ["a coffee meeting"], "starts": True})
     grok, instinct = module.brief("grok", "https://hub.example"), module.brief("instinct", "https://hub.example")
     assert "YOU OPEN the conversation" in grok and grok.count("a coffee meeting") == 1 and "send?to=instinct" in grok
-    assert "grok opens the conversation" in instinct and "reply as soon as you receive a message" in instinct
+    assert "grok opens the conversation" in instinct and "read and reply at once" in instinct
     client.post(f"/api/agents/instinct/policy?k={k}", json={"starts": True})
     assert not module.state["agents"]["grok"]["starts"]  # only one agent opens
+
+
+def test_an_agent_registers_its_own_wake_up_from_the_qr_prompt(relay):
+    module, client, k, woken = relay
+    t = token(module, "grok")
+    assert "/wake?email=YOUR_EMAIL" in module.brief("grok", "https://hub.example")
+    r = client.get(f"/l/{t}/wake", params={"url": "https://hooks.example/grok", "key": "trigger"})
+    assert r.status_code == 200 and "webhook registered" in r.text
+    client.post(f"/api/say?k={k}", json={"sender": "instinct", "to": "grok", "text": "Coffee?"})
+    wait_for(lambda: woken)
+    assert woken[0]["url"] == "https://hooks.example/grok" and woken[0]["auth"] == "Bearer trigger"
+    assert client.get(f"/l/{t}/wake", params={"url": "http://insecure.example"}).status_code == 400
+    assert "e-mail registered" in client.get(f"/l/{t}/wake", params={"email": "grok@mail.example"}).text
+    assert module.state["agents"]["grok"]["wake_email"] == "grok@mail.example"
