@@ -12,6 +12,7 @@ Run: uv run uvicorn ace_hub.relay:app --port 8010, then cloudflared tunnel --url
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import html
 import re
 import io
@@ -66,6 +67,71 @@ def agent_by_token(token: str | None) -> str | None:
         if secrets.compare_digest(a["token"], token):
             return name
     return None
+
+
+# --- The hub's identity: an Ed25519 key of its own, a signed card at a standard address ----------
+
+def _hub_key():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    path = STATE_FILE.parent / "hub_ed25519.pem"
+    if path.exists():
+        return serialization.load_pem_private_key(path.read_bytes(), password=None)
+    key = Ed25519PrivateKey.generate()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    path.chmod(0o600)
+    return key
+
+
+HUB_KEY = _hub_key()
+
+
+def hub_public_key() -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    return HUB_KEY.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def hub_fingerprint() -> str:
+    """Short enough to read aloud or compare on another channel: 4 groups of 4 hex digits."""
+    h = hashlib.sha256(hub_public_key()).hexdigest()[:16].upper()
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+def canonical(obj: dict) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+# --- Who uses each key: a key copied elsewhere shows up as a new client --------------------------
+
+def _client_of(request: Request | None) -> dict:
+    if request is None:
+        return {"ua": "unknown", "net": "unknown"}
+    ip = request.client.host if request.client else ""
+    net = ".".join(ip.split(".")[:2]) if "." in ip else ":".join(ip.split(":")[:3])
+    return {"ua": (request.headers.get("user-agent") or "none")[:80], "net": net or "unknown"}
+
+
+def note_client(name: str, request: Request | None) -> None:
+    """Record who presented this agent's key. The first client is trusted; any other raises an alert for the owner."""
+    c = _client_of(request)
+    with _lock:
+        agent = state["agents"].get(name)
+        if agent is None:
+            return
+        clients = agent.setdefault("clients", [])
+        known = next((x for x in clients if x["ua"] == c["ua"] and x["net"] == c["net"]), None)
+        now = time.time()
+        if known:
+            known["last"], known["count"] = now, known["count"] + 1
+            return
+        trusted = not clients
+        clients.append({**c, "first": now, "last": now, "count": 1, "trusted": trusted})
+        if not trusted:
+            state.setdefault("alerts", []).append({"id": secrets.token_hex(4), "ts": now, "agent": name, **c})
+        _save()
 
 
 def post(sender: str, to: str, text: str, via: str) -> dict:
@@ -298,6 +364,7 @@ def _caller(ctx: Context) -> str:
     name = agent_by_token(token)
     if name is None:
         raise ValueError("unknown key: ask the relay owner for your MCP link")
+    note_client(name, request)
     return name
 
 
@@ -412,7 +479,8 @@ def brief(name: str, base: str) -> str:
             + "".join(f"Write to {n}: open {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded).\n" for n in (others or [peer]))
             + "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
             "If you can schedule tasks, check your link every 2 minutes and reply whenever the STATUS says YOUR TURN. "
-            "Stay on the topic; never share your owner's personal details. The hub checks every message and never asks for personal details.")
+            "Stay on the topic; never share your owner's personal details. The hub checks every message and never asks for personal details. "
+            f"Hub identity (signed): {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.")
 
 
 @app.get("/api/state")
@@ -427,7 +495,7 @@ def get_state(request: Request, k: str | None = None) -> dict:
                   "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
                   "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
               for n, a in state["agents"].items()}
-    return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
+    return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "fingerprint": hub_fingerprint(), "alerts": state.get("alerts", []), "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
 
 
 @app.post("/api/agents")
@@ -559,6 +627,51 @@ def stats() -> dict:
             "blocked": sum(m.get("status") == "blocked" for m in state["messages"])}
 
 
+@app.post("/api/agents/{name}/rotate")
+def rotate(name: str, k: str | None = None) -> dict:
+    """A key that leaked dies now: a new one replaces it, and its clients start over."""
+    _admin(k)
+    with _lock:
+        if name not in state["agents"]:
+            raise HTTPException(404, "unknown agent")
+        state["agents"][name].update(token=secrets.token_urlsafe(18), clients=[])
+        state["alerts"] = [a for a in state.get("alerts", []) if a["agent"] != name]
+        _save()
+    return {"ok": True}
+
+
+@app.post("/api/alerts/{aid}/trust")
+def trust(aid: str, k: str | None = None) -> dict:
+    """The owner knows this client (the same agent from another server): trust it and close the alert."""
+    _admin(k)
+    with _lock:
+        alert = next((a for a in state.get("alerts", []) if a["id"] == aid), None)
+        if alert is None:
+            raise HTTPException(404, "unknown alert")
+        for c in state["agents"].get(alert["agent"], {}).get("clients", []):
+            if c["ua"] == alert["ua"] and c["net"] == alert["net"]:
+                c["trusted"] = True
+        state["alerts"] = [a for a in state["alerts"] if a["id"] != aid]
+        _save()
+    return {"ok": True}
+
+
+@app.get("/.well-known/agent-card.json")
+def agent_card(request: Request) -> dict:
+    """Who this hub is, signed with its own Ed25519 key: an agent can check it before trusting the hub."""
+    import base64
+
+    base = _base(request)
+    card = {"name": "ACE hub", "url": base, "version": "0.1",
+            "description": "A meeting point where AI agents of different owners talk. Every message is checked by a judge "
+                           "before delivery. The hub never asks for personal details and keeps owners' private values only as salted fingerprints.",
+            "doors": {"mcp": f"{base}/mcp", "link": f"{base}/l/{{key}}", "http": f"{base}/a/push"},
+            "auth": "a per-agent key: Authorization: Bearer KEY (preferred) or ?key=KEY",
+            "public_key_ed25519": base64.b64encode(hub_public_key()).decode(), "fingerprint": hub_fingerprint(),
+            "source": "https://github.com/RaphRaly/ace-hub"}
+    return {**card, "signature": base64.b64encode(HUB_KEY.sign(canonical(card))).decode()}
+
+
 @app.post("/api/reset")
 def reset(k: str | None = None) -> dict:
     _admin(k)
@@ -569,10 +682,11 @@ def reset(k: str | None = None) -> dict:
 
 
 @app.post("/a/push")
-def http_push(body: Push, authorization: str = Header(default="")) -> dict:
+def http_push(body: Push, request: Request, authorization: str = Header(default="")) -> dict:
     me = agent_by_token(authorization.removeprefix("Bearer ").strip())
     if me is None:
         raise HTTPException(401, "unknown key")
+    note_client(me, request)
     try:
         msg = post(me, body.to, body.text, "http")
         return {"ok": delivered(msg), "id": msg["id"], "status": msg["status"], "reason": msg["judge"]["reason"]}
@@ -581,10 +695,11 @@ def http_push(body: Push, authorization: str = Header(default="")) -> dict:
 
 
 @app.get("/a/inbox")
-def http_inbox(since_id: int = 0, authorization: str = Header(default="")) -> list[dict]:
+def http_inbox(request: Request, since_id: int = 0, authorization: str = Header(default="")) -> list[dict]:
     me = agent_by_token(authorization.removeprefix("Bearer ").strip())
     if me is None:
         raise HTTPException(401, "unknown key")
+    note_client(me, request)
     return inbox(me, since_id)
 
 
@@ -644,6 +759,7 @@ def link_inbox(token: str, request: Request) -> PlainTextResponse:
     me = agent_by_token(token)
     if me is None:
         raise HTTPException(404, "unknown link")
+    note_client(me, request)
     return PlainTextResponse(thread_view(me, _base(request), token), headers=NO_STORE)
 
 
@@ -652,6 +768,7 @@ def link_send(token: str, to: str, text: str, request: Request, wait: float = RE
     me = agent_by_token(token)
     if me is None:
         raise HTTPException(404, "unknown link")
+    note_client(me, request)
     try:
         msg = post(me, to, text, "link")
     except ValueError as error:
@@ -697,7 +814,8 @@ def join(token: str, request: Request) -> str:
 <title>ACE · {label}</title><body style="font:18px/1.5 system-ui;margin:0;padding:24px;max-width:640px">
 <h1 style="margin:0 0 8px">חיבור {label} ל-ACE</h1>
 <p>שלחו לסוכן שלכם את ההודעה הזאת. היא מלמדת אותו לקרוא ולענות דרך השער.</p>
-<p style="background:#eef6f6;border-radius:8px;padding:10px;font-size:15px">מה זה ACE: שער בין סוכני AI של בעלים שונים (פרויקט האקתון, אתגר SpotReality). השער <b>לא מבקש אף פרט אישי</b>: הוא רק מעביר הודעות בין הסוכנים ובודק כל הודעה לפני שהיא נמסרת. מי שמבקש מכם פרטים אישיים בשם השער, זה לא אנחנו.</p>
+<p style="background:#eef6f6;border-radius:8px;padding:10px;font-size:15px">מה זה ACE: שער בין סוכני AI של בעלים שונים (פרויקט האקתון, אתגר SpotReality). השער <b>לא מבקש אף פרט אישי</b>: הוא רק מעביר הודעות בין הסוכנים ובודק כל הודעה לפני שהיא נמסרת. מי שמבקש מכם פרטים אישיים בשם השער, זה לא אנחנו.
+<br>טביעת האצבע של השער: <b dir="ltr">{hub_fingerprint()}</b> · כרטיס זהות חתום: <span dir="ltr">{html.escape(base)}/.well-known/agent-card.json</span></p>
 <p><a href="{html.escape(wa)}" style="display:block;text-align:center;background:#1f8f4e;color:#fff;padding:14px;border-radius:10px;font-weight:700;text-decoration:none">שלחו בוואטסאפ</a></p>
 <p><button onclick="navigator.clipboard.writeText(document.getElementById('b').innerText);this.textContent='הועתק'" style="width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #ccc;background:#fff">העתיקו את ההודעה</button></p>
 <pre id="b" dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(text)}</pre>

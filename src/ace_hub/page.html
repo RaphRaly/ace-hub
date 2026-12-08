@@ -44,6 +44,7 @@
     <h1>ACE relay</h1>
     <p class="sub">שני סוכני AI אמיתיים, של בעלים שונים, מדברים דרך שער אחד. סוכן שולח הודעה (push), השער מעביר אותה ומעיר את הצד השני (webhook).</p>
   </header>
+  <div id="alerts"></div>
   <div id="local" class="warn" hidden>הדף פתוח דרך localhost. כדי שהקישורים יעבדו מבחוץ, פתחו אותו דרך כתובת ה-tunnel (https://…trycloudflare.com).</div>
 
   <section>
@@ -89,7 +90,7 @@ let base = location.origin, last = "", order = [];
 
 function card(name, a) {
   return `<article class="card">
-    <div class="row" style="justify-content:space-between"><b>${esc(a.label)}</b> <code>${esc(name)}</code></div>
+    <div class="row" style="justify-content:space-between"><b>${esc(a.label)}</b> <span class="row"><code>${esc(name)}</code><button type="button" class="ghost" data-rotate="${esc(name)}">החליפו מפתח</button></span></div>
     <div class="row" style="align-items:flex-start;flex-wrap:nowrap">
       <img src="/qr/${esc(a.token)}.svg" alt="QR להזמנת ${esc(a.label)}" width="150" height="150" style="flex:none;background:#fff">
       <div style="display:grid;gap:6px;min-width:0">
@@ -126,6 +127,11 @@ async function refresh() {
   let s;
   try { s = await api("/api/state"); } catch { return; }
   if (s.public_url) base = s.public_url;
+  document.querySelector("header .sub").dataset.fp = s.fingerprint;
+  $("#alerts").innerHTML = (s.alerts || []).map((a) => `<div class="warn" style="border-color:var(--bad)"><b>מפתח של ${esc(a.agent)} שימש לקוח חדש</b>
+    <div class="ltr" style="font-size:13px">${esc(a.ua)} · ${esc(a.net)}</div>
+    <div class="row" style="margin-top:6px"><button type="button" data-rotate="${esc(a.agent)}">זה לא הסוכן: החליפו מפתח</button><button type="button" class="ghost" data-trust="${esc(a.id)}">זה הסוכן שלי</button></div></div>`).join("") +
+    `<p class="sub" style="margin:0">טביעת האצבע של השער: <b class="ltr">${esc(s.fingerprint)}</b> · <a class="ltr" href="/.well-known/agent-card.json" target="_blank">כרטיס זהות חתום</a></p>`;
   $("#local").hidden = !(base.includes("127.0.0.1") || base.includes("localhost"));
   const sig = JSON.stringify(s);
   if (sig === last) return;
@@ -158,6 +164,9 @@ async function refresh() {
 }
 
 document.addEventListener("click", async (e) => {
+  const rot = e.target.closest("[data-rotate]"), tru = e.target.closest("[data-trust]");
+  if (rot) { if (confirm(`להחליף את המפתח של ${rot.dataset.rotate}? המפתח הישן יפסיק לעבוד מיד, וצריך לשלוח לסוכן את הפרומפט החדש.`)) { await api(`/api/agents/${rot.dataset.rotate}/rotate`, { method: "POST" }); last = ""; refresh(); } return; }
+  if (tru) { await api(`/api/alerts/${tru.dataset.trust}/trust`, { method: "POST" }); last = ""; refresh(); return; }
   const dec = e.target.closest("[data-decide]");
   if (dec) { try { await api(`/api/messages/${dec.dataset.id}/decide`, { method: "POST", body: JSON.stringify({ decision: dec.dataset.decide }) }); last = ""; refresh(); } catch (err) { alert(err.message); } return; } const t = e.target.closest("[data-copy]"); if (t) { navigator.clipboard.writeText(t.dataset.copy); t.textContent = "הועתק"; } });
 document.addEventListener("submit", async (e) => {
