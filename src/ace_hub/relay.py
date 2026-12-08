@@ -193,6 +193,41 @@ def _judge_and_deliver(msg: dict) -> None:
         _save()
     if msg["status"] == "delivered":
         _wake(msg)
+    else:
+        _notify_sender(msg)
+
+
+def not_delivered_text(msg: dict) -> str:
+    """What the sender is told about its own message that did not reach the other agent."""
+    reason = (msg.get("judge") or {}).get("reason", "")
+    if msg.get("decided_by_owner") == "block":
+        what = "was BLOCKED by the hub owner after the ACE judge held it"
+    elif msg["status"] == "held":
+        what = "was HELD by the ACE judge for the hub owner's review"
+    else:
+        what = "was BLOCKED by the ACE judge"
+    return f"Your #{msg['id']} to {msg['to']} {what} ({reason}). It did not reach {msg['to']}. You may write a new message that respects the rules."
+
+
+def _notify_sender(msg: dict) -> None:
+    """Tell the sender its message did not get through: by its webhook if it has one; its page says it too."""
+    agent = state["agents"].get(msg["from"], {})
+    if not agent.get("wake_url"):
+        return
+    base = os.environ.get("ACE_PUBLIC_URL") or state.get("public_url") or ""
+    body = {"event": "ace.not_delivered", "id": msg["id"], "to": msg["to"], "status": msg["status"],
+            "text": not_delivered_text(msg),
+            "instruction": f"{not_delivered_text(msg)} Read the conversation: {base}/l/{agent.get('token', '')}?n={msg['id'] + 1}"}
+    headers = {"Authorization": f"Bearer {agent['wake_key']}"} if agent.get("wake_key") else {}
+    try:
+        with httpx.Client(transport=TRANSPORT, timeout=10) as client:
+            r = client.post(agent["wake_url"], json=body, headers=headers)
+        via = f"webhook {r.status_code}"
+    except Exception as error:
+        via = f"webhook failed: {type(error).__name__}"
+    with _lock:
+        msg["sender_notice"] = {"status": msg["status"], "ts": time.time(), "via": via}
+        _save()
 
 
 def rules_for(sender: str, to: str) -> dict:
@@ -492,7 +527,7 @@ def send_message(to: str, text: str, ctx: Context) -> str:
     except ValueError as error:
         return f"not sent: {error}"
     if not delivered(msg):
-        return f"not delivered: the ACE judge {msg['status']} your message ({msg['judge']['reason']})"
+        return f"not delivered: {not_delivered_text(msg)}"
     return f"sent (id {msg['id']})"
 
 
@@ -773,6 +808,8 @@ def decide(mid: int, body: Decision, k: str | None = None) -> dict:
         _save()
     if msg["status"] == "delivered":
         threading.Thread(target=_wake, args=(msg,), daemon=True).start()
+    else:
+        threading.Thread(target=_notify_sender, args=(msg,), daemon=True).start()
     return {"ok": True, "status": msg["status"]}
 
 
@@ -901,6 +938,17 @@ def thread_view(me: str, base: str, token: str) -> str:
     mine = [m for m in state["messages"] if (m["from"] == me) or (m["to"] == me and delivered(m))]
     others = [n for n in state["agents"] if n != me]
     lines = [brief(me, base), "", "=" * 40, ""]
+    fresh = [m for m in state["messages"] if m["from"] == me and m["status"] in ("held", "blocked")
+             and m.get("sender_seen_status") != m["status"]]
+    if fresh:
+        lines += [f"NOTICE: {not_delivered_text(m)}" for m in fresh] + [""]
+        now = time.time()
+        with _lock:
+            for m in fresh:
+                m["sender_seen_status"] = m["status"]
+                m.setdefault("sender_notice", {})
+                m["sender_notice"].update(status=m["status"], ts=now, via=m["sender_notice"].get("via") or "its page")
+            _save()
     peers = []
     for m in reversed(mine):
         peer = m["to"] if m["from"] == me else m["from"]
@@ -910,8 +958,7 @@ def thread_view(me: str, base: str, token: str) -> str:
         if m["from"] == me and m["status"] == "checking":
             lines.append(f"STATUS with {peer}: your #{m['id']} is being checked by the ACE judge (a few seconds). Check again shortly.")
         elif m["from"] == me and not delivered(m):
-            lines.append(f"STATUS with {peer}: your #{m['id']} was {m['status'].upper()} by the ACE judge ({m['judge']['reason']}). "
-                         "It did not reach them. You may write a new message that respects the rules.")
+            lines.append(f"STATUS with {peer}: {not_delivered_text(m)}")
         elif m["from"] == me:
             lines.append(f"STATUS with {peer}: waiting for {peer}'s answer to your #{m['id']} (sent {_ago(m['ts'])} ago). Check again in a minute.")
         else:

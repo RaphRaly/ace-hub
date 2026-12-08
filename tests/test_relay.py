@@ -261,3 +261,19 @@ def test_a_private_role_is_only_in_that_agents_own_invite(relay):
     for text in (module.invite("instinct", "https://hub.example"), module.brief("instinct", "https://hub.example"),
                  module.brief("grok", "https://hub.example"), client.get(f"/l/{token(module, 'instinct')}").text):
         assert "seller's address" not in text
+
+
+def test_the_sender_is_told_when_the_owner_blocks_its_message(relay):
+    module, client, k, woken = relay
+    client.get(f"/l/{token(module, 'instinct')}/wake", params={"url": "https://hooks.example/instinct"})
+    msg = module.post("instinct", "grok", "Who lives with you?", "link")
+    with module._lock:
+        msg["status"] = "held"  # as the judge would
+    client.post(f"/api/messages/{msg['id']}/decide?k={k}", json={"decision": "block"})
+    wait_for(lambda: any(w["body"].get("event") == "ace.not_delivered" for w in woken))
+    note = next(w for w in woken if w["body"].get("event") == "ace.not_delivered")
+    assert note["url"] == "https://hooks.example/instinct" and "BLOCKED by the hub owner" in note["body"]["text"]
+    page = client.get(f"/l/{token(module, 'instinct')}").text
+    assert "NOTICE: Your #1 to grok was BLOCKED by the hub owner" in page
+    assert "NOTICE" not in client.get(f"/l/{token(module, 'instinct')}").text  # told once
+    assert module.state["messages"][0]["sender_notice"]["status"] == "blocked"

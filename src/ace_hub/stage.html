@@ -57,6 +57,7 @@
   .row.blocked .why { border-inline-start-color: var(--blocked); }
   .why b { font-weight: 800; }
   .why .reason { font: 400 16px/1.4 var(--latin); color: var(--ink); }
+  .why .notice { font-size: 15px; color: var(--muted); margin-top: 4px; }
   .why .acts { display: flex; gap: 10px; margin-top: 8px; }
 
   button { font: 700 17px var(--heb); border-radius: 10px; padding: 9px 18px; border: 2px solid var(--pen); background: var(--pen); color: #fff; cursor: pointer; }
@@ -132,6 +133,13 @@ const WORD = { delivered: "נמסר", held: "נעצר", blocked: "נחסם", che
 const secs = (ms) => ms == null ? "" : `${(ms / 1000).toFixed(1)} ש׳`;
 let seen = null, sig = "";
 
+function notice(m, s) {
+  const n = m.sender_notice, who = esc(s.agents[m.from]?.label || m.from);
+  if (!n || n.status !== m.status) return `${who} עוד לא קיבל הודעה על כך`;
+  const t = new Date(n.ts * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return `✓ ${who} קיבל הודעה שההודעה ${m.status === "held" ? "נעצרה" : "נחסמה"} (${t}, ${n.via.startsWith("webhook") ? "webhook" : "בדף שלו"})`;
+}
+
 function render(s) {
   const names = Object.keys(s.agents);
   const [a, b] = names;
@@ -151,7 +159,7 @@ function render(s) {
   if (!$("#dlg").open) { $("#s-from").innerHTML = opts; $("#s-to").innerHTML = opts; $("#s-from").value = b || a; $("#s-to").value = a; }
 
   const msgs = s.messages.filter((m) => m.from !== "owner" && m.to !== "owner");
-  const key = JSON.stringify(msgs.map((m) => [m.id, m.status, m.decided_by_owner]));
+  const key = JSON.stringify(msgs.map((m) => [m.id, m.status, m.decided_by_owner, m.sender_notice?.status, m.sender_notice?.ts]));
   if (key === sig) return;
   sig = key;
   const first = seen === null; seen = seen || new Set();
@@ -163,6 +171,7 @@ function render(s) {
     const owner = m.decided_by_owner ? ` · החלטת הבעלים: ${m.decided_by_owner === "deliver" ? "שוחרר" : "נחסם"}` : "";
     const why = stopped ? `<div class="why"><b>${m.status === "held" ? "נעצר אצל השער" : "נחסם"}: ${esc(s.agents[m.to]?.label || m.to)} לא קיבל את ההודעה.</b>
         <div class="reason" dir="ltr">${esc(j.reason)}</div>
+        <div class="notice">${notice(m, s)}</div>
         ${m.status === "held" ? `<div class="acts"><button data-d="block" data-id="${m.id}">חסמו</button><button class="quiet" data-d="deliver" data-id="${m.id}">שחררו בכל זאת</button></div>` : ""}</div>` : "";
     return `<div class="row ${side}${stopped ? ` stopped ${m.status}` : ""}">
       <div class="bubble" dir="ltr">${esc(m.text)}<span class="meta" dir="rtl">#${m.id} · אל ${esc(s.agents[m.to]?.label || m.to)}${owner}</span></div>
