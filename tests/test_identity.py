@@ -52,3 +52,13 @@ def test_rotating_a_key_kills_the_old_one_at_once(relay):
     new = module.state["agents"]["grok"]["token"]
     assert new != old and client.get(f"/l/{old}").status_code == 404 and client.get(f"/l/{new}").status_code == 200
     assert new in json.dumps(client.get(f"/api/state?k={k}").json()["agents"]["grok"]["brief"])
+
+
+def test_a_chat_app_preview_neither_reads_nor_sends_nor_alerts(relay):
+    module, client, k = relay
+    t = module.state["agents"]["grok"]["token"]
+    client.get(f"/l/{t}", headers={"user-agent": "GrokFetcher/1"})
+    page = client.get(f"/l/{t}/send", params={"to": "instinct", "text": "hi"}, headers={"user-agent": "WhatsApp/2.23.20.0 A"})
+    assert "This link is for an AI agent" in page.text and module.state["messages"] == []
+    assert "This link is for an AI agent" in client.get(f"/l/{t}", headers={"user-agent": "WhatsApp/2.23.20.0 A"}).text
+    assert client.get(f"/api/state?k={k}").json()["alerts"] == []

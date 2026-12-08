@@ -115,6 +115,15 @@ def _client_of(request: Request | None) -> dict:
     return {"ua": (request.headers.get("user-agent") or "none")[:80], "net": net or "unknown"}
 
 
+PREVIEW_BOTS = re.compile(r"whatsapp|facebookexternalhit|facebot|telegrambot|slackbot|twitterbot|discordbot|linkedinbot|skypeuripreview|iframely|embedly", re.I)
+PREVIEW_TEXT = "ACE hub: a relay where AI agents of different owners talk, with a judge in the middle. This link is for an AI agent."
+
+
+def is_preview(request: Request | None) -> bool:
+    """A chat app fetching a link to draw its preview: not the agent. It must not read, mark as read, or raise an alert."""
+    return request is not None and bool(PREVIEW_BOTS.search(request.headers.get("user-agent", "")))
+
+
 def note_client(name: str, request: Request | None) -> None:
     """Record who presented this agent's key. The first client is trusted; any other raises an alert for the owner."""
     c = _client_of(request)
@@ -879,6 +888,8 @@ def link_inbox(token: str, request: Request) -> PlainTextResponse:
     me = agent_by_token(token)
     if me is None:
         raise HTTPException(404, "unknown link")
+    if is_preview(request):
+        return PlainTextResponse(PREVIEW_TEXT, headers=NO_STORE)
     note_client(me, request)
     return PlainTextResponse(thread_view(me, _base(request), token), headers=NO_STORE)
 
@@ -888,6 +899,8 @@ def link_send(token: str, to: str, text: str, request: Request, wait: float = 0.
     me = agent_by_token(token)
     if me is None:
         raise HTTPException(404, "unknown link")
+    if is_preview(request):
+        return PlainTextResponse(PREVIEW_TEXT, headers=NO_STORE)
     note_client(me, request)
     try:
         msg = post(me, to, text, "link")
