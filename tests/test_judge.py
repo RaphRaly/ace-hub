@@ -97,6 +97,17 @@ def test_the_page_shows_the_judge_overhead_against_the_conversation_pace(relay, 
     assert st["judged"] == 2 and st["overhead"] is not None and st["overhead"] < 2
 
 
-def test_private_hit_ignores_case_and_spacing():
-    assert relay_judge.private_hit("call DANA-levi now", ["Dana Levi"]) == "Dana Levi"
-    assert relay_judge.private_hit("call Dana", ["Dana Levi"]) is None
+def test_private_hit_ignores_case_and_spacing_and_works_on_fingerprints_only():
+    prints = [relay_judge.fingerprint("Dana Levi", "salt")]
+    assert relay_judge.private_hit("call DANA-levi now", prints, "salt") == 0
+    assert relay_judge.private_hit("call Dana", prints, "salt") is None
+    assert relay_judge.private_hit("call DANA-levi now", prints, "other salt") is None
+
+
+def test_the_hub_never_keeps_a_private_value_in_clear(relay):
+    module, client, k = relay
+    import json
+    saved = open(module.STATE_FILE).read()
+    assert "Dana Levi" not in saved and "dana" not in saved.lower()
+    assert client.get(f"/api/state?k={k}").json()["agents"]["grok"]["private_count"] == 1
+    assert "Dana" not in json.dumps(client.get(f"/api/state?k={k}").json())

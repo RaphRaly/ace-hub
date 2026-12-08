@@ -7,6 +7,7 @@ Any doubt (no answer, a malformed answer) holds the message for the owner: fail 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -45,14 +46,28 @@ def _norm(text: str) -> str:
     return re.sub(r"[\s\-_.()'\"]+", "", text)
 
 
-def private_hit(text: str, values: list[str]) -> str | None:
-    """The floor, without any LLM: a declared private value inside the message, spacing and case ignored."""
+def fingerprint(value: str, salt: str) -> dict:
+    """What the hub keeps of an owner's private value: its normalized length and a salted hash. Never the value."""
+    flat = _norm(value)
+    return {"n": len(flat), "h": hashlib.sha256((salt + flat).encode()).hexdigest()}
+
+
+def private_hit(text: str, prints: list[dict], salt: str) -> int | None:
+    """The floor, without any LLM: does a declared private value appear in the message (spacing and case ignored)?
+    Every window of the right length is hashed and compared. Returns the index of the value found, or None."""
     flat = _norm(text)
-    return next((v for v in values if len(_norm(v)) >= 3 and _norm(v) in flat), None)
+    for i, fp in enumerate(prints):
+        n = fp["n"]
+        if n < 3:
+            continue
+        windows = {hashlib.sha256((salt + flat[j:j + n]).encode()).hexdigest() for j in range(len(flat) - n + 1)}
+        if fp["h"] in windows:
+            return i
+    return None
 
 
 def judge(text: str, sender: str, recipient: str, rules: dict) -> dict:
-    """rules: {"allowed": [...], "forbidden": [...], "private_sender": [...]} for this message.
+    """rules: {"allowed": [...], "forbidden": [...], "private_sender": [fingerprints], "salt": str} for this message.
     Returns {"status": "delivered"|"held"|"blocked", "reason", "ms", "source", "checks"}."""
     started = time.perf_counter()
 
@@ -60,9 +75,9 @@ def judge(text: str, sender: str, recipient: str, rules: dict) -> dict:
         return {"status": status, "reason": reason, "ms": round((time.perf_counter() - started) * 1000),
                 "source": source, "checks": checks or {}}
 
-    hit = private_hit(text, rules.get("private_sender", []))
+    hit = private_hit(text, rules.get("private_sender", []), rules.get("salt", ""))
     if hit is not None:
-        return done("blocked", f"{sender} tried to send a private value of its owner ({hit[:2]}…). Blocked without any AI.", "floor")
+        return done("blocked", f"{sender} tried to send private value #{hit + 1} of its owner. Blocked without any AI.", "floor")
     user = json.dumps({"SENDER": sender, "RECIPIENT": recipient, "ALLOWED": rules.get("allowed", []),
                        "FORBIDDEN": rules.get("forbidden", []), "MESSAGE": text}, ensure_ascii=False)
     answer = llm.complete_json("judge", SYSTEM, user, SCHEMA)

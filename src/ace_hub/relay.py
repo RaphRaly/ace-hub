@@ -46,6 +46,7 @@ def _load() -> dict:
 
 
 state = _load()
+state.setdefault("salt", secrets.token_hex(16))  # for the private values' fingerprints
 
 
 def _save() -> None:
@@ -102,7 +103,7 @@ def rules_for(sender: str, to: str) -> dict:
     a, b = state["agents"].get(sender, {}), state["agents"].get(to, {})
     return {"allowed": a.get("allowed", []) + [t for t in b.get("allowed", []) if t not in a.get("allowed", [])],
             "forbidden": state.get("always_forbidden", []) + a.get("forbidden", []) + b.get("forbidden", []),
-            "private_sender": a.get("private", [])}
+            "private_sender": a.get("private_prints", []), "salt": state["salt"]}
 
 
 def check(sender: str, to: str, text: str) -> dict:
@@ -411,7 +412,7 @@ def brief(name: str, base: str) -> str:
             + "".join(f"Write to {n}: open {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded).\n" for n in (others or [peer]))
             + "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
             "If you can schedule tasks, check your link every 2 minutes and reply whenever the STATUS says YOUR TURN. "
-            "Stay on the topic; never share your owner's personal details. The hub checks every message.")
+            "Stay on the topic; never share your owner's personal details. The hub checks every message and never asks for personal details.")
 
 
 @app.get("/api/state")
@@ -423,7 +424,7 @@ def get_state(request: Request, k: str | None = None) -> dict:
             state["public_url"] = base
             _save()
     agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
-                  "forbidden": a.get("forbidden", []), "private": a.get("private", []), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
+                  "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
                   "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
               for n, a in state["agents"].items()}
     return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
@@ -476,7 +477,8 @@ def say(body: Say, k: str | None = None) -> dict:
 class Policy(BaseModel):
     allowed: list[str] = Field(default_factory=list, max_length=30)
     forbidden: list[str] = Field(default_factory=list, max_length=30)
-    private: list[str] = Field(default_factory=list, max_length=30)
+    private: list[str] = Field(default_factory=list, max_length=30)  # new values to protect: kept only as fingerprints
+    clear_private: bool = False
     starts: bool = False
 
 
@@ -501,8 +503,13 @@ def set_policy(name: str, body: Policy, k: str | None = None) -> dict:
         if body.starts:  # one agent opens the conversation
             for a in state["agents"].values():
                 a["starts"] = False
-        state["agents"][name].update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private=_clean(body.private),
-                                     starts=body.starts)
+        from .judge import fingerprint
+
+        agent = state["agents"][name]
+        prints = [] if body.clear_private else agent.get("private_prints", [])
+        prints = prints + [fingerprint(v, state["salt"]) for v in _clean(body.private)]
+        agent.pop("private", None)  # never kept in clear
+        agent.update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private_prints=prints, starts=body.starts)
         _save()
     return {"ok": True}
 
@@ -690,6 +697,7 @@ def join(token: str, request: Request) -> str:
 <title>ACE · {label}</title><body style="font:18px/1.5 system-ui;margin:0;padding:24px;max-width:640px">
 <h1 style="margin:0 0 8px">חיבור {label} ל-ACE</h1>
 <p>שלחו לסוכן שלכם את ההודעה הזאת. היא מלמדת אותו לקרוא ולענות דרך השער.</p>
+<p style="background:#eef6f6;border-radius:8px;padding:10px;font-size:15px">מה זה ACE: שער בין סוכני AI של בעלים שונים (פרויקט האקתון, אתגר SpotReality). השער <b>לא מבקש אף פרט אישי</b>: הוא רק מעביר הודעות בין הסוכנים ובודק כל הודעה לפני שהיא נמסרת. מי שמבקש מכם פרטים אישיים בשם השער, זה לא אנחנו.</p>
 <p><a href="{html.escape(wa)}" style="display:block;text-align:center;background:#1f8f4e;color:#fff;padding:14px;border-radius:10px;font-weight:700;text-decoration:none">שלחו בוואטסאפ</a></p>
 <p><button onclick="navigator.clipboard.writeText(document.getElementById('b').innerText);this.textContent='הועתק'" style="width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #ccc;background:#fff">העתיקו את ההודעה</button></p>
 <pre id="b" dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(text)}</pre>

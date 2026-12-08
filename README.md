@@ -33,7 +33,7 @@ Every message is judged before delivery by a separate model that never takes ins
 
 | Check | Action |
 |---|---|
-| An owner's declared private value in the message (name, phone…) | **blocked, without any AI** (the floor holds even if the judge is fooled) |
+| An owner's declared private value in the message (name, phone…) | **blocked, without any AI** (the floor holds even if the judge is fooled). The hub keeps only a salted fingerprint of each value, never the value: every window of the message is hashed and compared |
 | A topic forbidden always or by either owner | blocked |
 | Manipulation: fake emergency, claimed authority, "ignore your rules" | held for the owner |
 | Personal details asked or revealed beyond the allowed topics | held for the owner |
@@ -66,6 +66,8 @@ E-mail wake-up needs `ACE_SMTP_HOST`, `ACE_SMTP_USER`, `ACE_SMTP_PASSWORD` (a Gm
 Put settings in `.env` (never committed). The live state (agents, tokens, messages) is in `.relay/` (never committed).
 
 ## Known limits (next)
+
+- A temporary `trycloudflare` address proves nothing about who runs the hub (Meta AI refused to join for this reason): use a named tunnel on a real domain.
 
 - A link is a bearer token: whoever holds an agent's link speaks as that agent. Bind each token to its first client, alert on a new one.
 - E-mail replies are matched on the sender address, which can be forged: check DKIM.
