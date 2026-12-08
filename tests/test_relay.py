@@ -235,3 +235,20 @@ def test_the_stage_screen_needs_the_owner_key(relay):
     module, client, k, _ = relay
     assert "השופט" in client.get(f"/stage?k={k}").text
     assert "השופט" not in client.get("/stage?k=nope").text and "השופט" not in client.get("/stage").text
+
+
+def test_an_unread_message_wakes_its_recipient_once_more_after_90_s(relay):
+    module, client, k, woken = relay
+    client.post(f"/api/agents/grok/wake?k={k}", json={"url": "https://hooks.example/grok"})
+    msg = module.post("instinct", "grok", "Coffee?", "link")
+    wait_for(lambda: len(woken) == 1)
+    assert module.rewake_unread(msg["ts"] + 30) == []          # too early
+    assert module.rewake_unread(msg["ts"] + 100) == [msg["id"]]  # lost wake-up: once more
+    assert module.rewake_unread(msg["ts"] + 200) == []          # only once
+    assert len(woken) == 2
+
+
+def test_the_thread_shows_the_judge_time_of_each_message(relay):
+    module, client, k, _ = relay
+    module.post("grok", "instinct", "Thursday?", "link")
+    assert "checked by the ACE judge in" in client.get(f"/l/{token(module, 'instinct')}").text

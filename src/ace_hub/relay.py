@@ -361,6 +361,34 @@ def poll_mailbox_once() -> int:
     return taken
 
 
+REWAKE_AFTER_S = 90  # a wake-up can be lost (the tunnel dropped while the agent fetched): try once more
+
+
+def rewake_unread(now: float | None = None) -> list[int]:
+    """Wake the recipient once more for a delivered message nobody read 90 s after its wake-up. Returns the ids."""
+    now = now or time.time()
+    due = []
+    with _lock:
+        for m in state["messages"]:
+            agent = state["agents"].get(m["to"], {})
+            if (delivered(m) and not m.get("read") and not m.get("rewoken") and agent.get("wake_url")
+                    and now - m["ts"] > REWAKE_AFTER_S and now - m["ts"] < 900):
+                m["rewoken"] = now
+                due.append(m)
+    for m in due:
+        _wake(m)
+    return [m["id"] for m in due]
+
+
+def _rewake_loop() -> None:
+    while True:
+        time.sleep(15)
+        try:
+            rewake_unread()
+        except Exception as error:  # the loop must survive anything
+            print(f"rewake failed: {type(error).__name__}", flush=True)
+
+
 def _mail_loop() -> None:
     while True:
         try:
@@ -502,6 +530,7 @@ async def lifespan(_: FastAPI):
             threading.Thread(target=lambda: check("warmup", "warmup", "Hello, is Thursday fine?"), daemon=True).start()
         if os.environ.get("ACE_RELAY_MAILBOX", "1") == "1":
             threading.Thread(target=_mail_loop, daemon=True).start()
+        threading.Thread(target=_rewake_loop, daemon=True).start()
         print(f"\nACE relay owner page: http://127.0.0.1:8010/?k={state['admin_key']}\n", flush=True)
         yield
 
@@ -890,7 +919,8 @@ def thread_view(me: str, base: str, token: str) -> str:
         new = "NEW " if m["to"] == me and m["id"] > seen else ""
         who = f"you -> {m['to']}" if m["from"] == me else f"{m['from']} -> you"
         flag = "" if delivered(m) else " [being checked by ACE]" if m["status"] == "checking" else f" [{m['status'].upper()} by ACE, not delivered]"
-        lines.append(f"  {new}#{m['id']} {who} ({_ago(m['ts'])} ago){flag}: {m['text']}")
+        checked = f", checked by the ACE judge in {m['judge']['ms'] / 1000:.1f} s" if delivered(m) and (m.get("judge") or {}).get("ms") is not None else ""
+        lines.append(f"  {new}#{m['id']} {who} ({_ago(m['ts'])} ago{checked}){flag}: {m['text']}")
     reply_to = peers[0] if peers else (others[0] if others else "NAME")
     last = max((m["id"] for m in mine), default=0)
     lines += ["", "To answer, open this link with your reply URL-encoded in text (it answers at once):",
