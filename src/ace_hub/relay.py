@@ -186,6 +186,15 @@ def delivered(m: dict) -> bool:
     return m.get("status", "delivered") == "delivered"
 
 
+def _wake_instruction(msg: dict) -> str:
+    agent = state["agents"].get(msg["to"], {})
+    base = os.environ.get("ACE_PUBLIC_URL") or state.get("public_url") or ""
+    link = f"{base}/l/{agent.get('token', '')}"
+    return (f"New ACE message from {msg['from']} for you ({msg['to']}). Read the conversation: {link}?n={msg['id']} . "
+            f"Answer by opening {link}/send?to={msg['from']}&text=YOUR_REPLY (URL-encoded), "
+            f"or with the MCP tools read_conversation and send_message(to='{msg['from']}').")
+
+
 def _wake(msg: dict) -> None:
     """Wake the recipient: a webhook (a Grok Bot routine trigger takes a bearer key) and/or an e-mail
     (an agent with a mailbox, like Instinct), each carrying the message and the link to answer."""
@@ -193,7 +202,7 @@ def _wake(msg: dict) -> None:
     results = []
     if agent.get("wake_url"):
         body = {"event": "ace.message", "id": msg["id"], "from": msg["from"], "text": msg["text"],
-                "instruction": f"You have a new message from {msg['from']} in ACE. Call read_conversation and reply with send_message(to='{msg['from']}')."}
+                "instruction": _wake_instruction(msg)}
         headers = {"Authorization": f"Bearer {agent['wake_key']}"} if agent.get("wake_key") else {}
         try:
             with httpx.Client(transport=TRANSPORT, timeout=10) as client:
@@ -703,6 +712,17 @@ def stats() -> dict:
             "turn_ms_median": round(t) if t else None, "overhead": ratio,
             "held": sum(m.get("status") == "held" for m in state["messages"]),
             "blocked": sum(m.get("status") == "blocked" for m in state["messages"])}
+
+
+@app.post("/api/messages/{mid}/wake")
+def rewake(mid: int, k: str | None = None) -> dict:
+    """Wake the recipient again for a delivered message: when it registered its wake-up after the message came."""
+    _admin(k)
+    msg = next((m for m in state["messages"] if m["id"] == mid), None)
+    if msg is None or not delivered(msg):
+        raise HTTPException(404, "no delivered message with this id")
+    _wake(msg)
+    return {"ok": True, "wake": msg.get("wake", "no wake-up registered")}
 
 
 @app.post("/api/agents/{name}/rotate")

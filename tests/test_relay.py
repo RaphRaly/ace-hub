@@ -190,3 +190,11 @@ def test_an_agent_registers_its_own_wake_up_from_the_qr_prompt(relay):
     assert client.get(f"/l/{t}/wake", params={"url": "http://insecure.example"}).status_code == 400
     assert "e-mail registered" in client.get(f"/l/{t}/wake", params={"email": "grok@mail.example"}).text
     assert module.state["agents"]["grok"]["wake_email"] == "grok@mail.example"
+
+
+def test_the_owner_wakes_an_agent_again_with_the_links_to_answer(relay):
+    module, client, k, woken = relay
+    msg = client.post(f"/api/say?k={k}", json={"sender": "instinct", "to": "grok", "text": "Coffee?"}).json()
+    client.get(f"/l/{token(module, 'grok')}/wake", params={"url": "https://hooks.example/grok"})
+    assert client.post(f"/api/messages/{msg['id']}/wake?k={k}").json()["wake"].startswith("webhook")
+    assert f"/l/{token(module, 'grok')}/send?to=instinct" in woken[-1]["body"]["instruction"]
