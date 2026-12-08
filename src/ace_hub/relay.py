@@ -128,7 +128,8 @@ def note_client(name: str, request: Request | None) -> None:
         if known:
             known["last"], known["count"] = now, known["count"] + 1
             return
-        trusted = not clients
+        # A known program from another network of its cloud is the same agent; a new program is not.
+        trusted = not clients or any(x["ua"] == c["ua"] and x.get("trusted") for x in clients)
         clients.append({**c, "first": now, "last": now, "count": 1, "trusted": trusted})
         if not trusted:
             state.setdefault("alerts", []).append({"id": secrets.token_hex(4), "ts": now, "agent": name, **c})

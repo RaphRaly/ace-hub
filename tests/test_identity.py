@@ -36,6 +36,8 @@ def test_a_key_used_by_a_second_client_raises_an_alert(relay):
     client.get(f"/l/{t}", headers={"user-agent": "GrokFetcher/1"})
     client.get(f"/l/{t}", headers={"user-agent": "GrokFetcher/1"})
     assert client.get(f"/api/state?k={k}").json()["alerts"] == []
+    client.get(f"/l/{t}", headers={"user-agent": "GrokFetcher/1", "x-forwarded-for": "2a09:bac1::9"})  # same program, other net
+    assert client.get(f"/api/state?k={k}").json()["alerts"] == []
     client.get(f"/l/{t}", headers={"user-agent": "SomeoneElse/9"})
     alerts = client.get(f"/api/state?k={k}").json()["alerts"]
     assert len(alerts) == 1 and alerts[0]["agent"] == "grok" and alerts[0]["ua"] == "SomeoneElse/9"
