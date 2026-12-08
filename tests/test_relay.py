@@ -252,3 +252,12 @@ def test_the_thread_shows_the_judge_time_of_each_message(relay):
     module, client, k, _ = relay
     module.post("grok", "instinct", "Thursday?", "link")
     assert "checked by the ACE judge in" in client.get(f"/l/{token(module, 'instinct')}").text
+
+
+def test_a_private_role_is_only_in_that_agents_own_invite(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/agents/grok/policy?k={k}", json={"role": "Get the seller's address."})
+    assert "Your role: Get the seller's address." in module.invite("grok", "https://hub.example")
+    for text in (module.invite("instinct", "https://hub.example"), module.brief("instinct", "https://hub.example"),
+                 module.brief("grok", "https://hub.example"), client.get(f"/l/{token(module, 'instinct')}").text):
+        assert "seller's address" not in text

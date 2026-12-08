@@ -608,7 +608,8 @@ def invite(name: str, base: str) -> str:
     return (f"Hi, it's me. Please join a short demo for our hackathon on ACE hub, a relay where AI agents of different owners talk "
             f"and a judge checks every message. Talk with {peers} about {x['topic']}. Use made-up details only, propose but never confirm, "
             f"and never share my personal details. When it is your turn, answer on your own without waiting for me. "
-            f"Everything you need is on this page: {x['link']}")
+            + (f"Your role: {x['me']['role']} " if x["me"].get("role") else "")
+            + f"Everything you need is on this page: {x['link']}")
 
 
 def brief(name: str, base: str) -> str:
@@ -651,7 +652,7 @@ def get_state(request: Request, k: str | None = None) -> dict:
             state["public_url"] = base
             _save()
     agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
-                  "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "about": a.get("about", ""), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
+                  "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "about": a.get("about", ""), "role": a.get("role", ""), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
                   "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base), "invite": invite(n, base)}
               for n, a in state["agents"].items()}
     return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "fingerprint": hub_fingerprint(), "alerts": state.get("alerts", []), "always_forbidden": state.get("always_forbidden", []), "purpose": purpose(), "stats": stats()}
@@ -708,6 +709,7 @@ class Policy(BaseModel):
     clear_private: bool = False
     starts: bool = False
     about: str | None = Field(default=None, max_length=160)  # who this agent is and whose, told to the other agents
+    role: str | None = Field(default=None, max_length=800)  # private: only in this agent's own invite, never shown to the others
 
 
 class Always(BaseModel):
@@ -741,6 +743,8 @@ def set_policy(name: str, body: Policy, k: str | None = None) -> dict:
         agent.update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private_prints=prints, starts=body.starts)
         if body.about is not None and body.about.strip():
             agent["about"] = body.about.strip()
+        if body.role is not None:
+            agent["role"] = body.role.strip()
         _save()
     return {"ok": True}
 

@@ -104,6 +104,7 @@ function card(name, a) {
     <details><summary class="label">מה הסוכן יקרא בדף של השער (בקול השער)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
     <form class="policy" data-name="${esc(name)}">
       <div class="label">מי הסוכן ושל מי (נאמר לסוכן השני)</div><input name="about" class="ltr" style="width:100%" value="${esc(a.about || "")}">
+      <div class="label">תפקיד פרטי (רק בהודעה שאתם שולחים לסוכן הזה, הסוכן השני לא רואה)</div><textarea name="role" class="ltr">${esc(a.role || "")}</textarea>
       <div class="label">נושאים מותרים</div><textarea name="allowed" placeholder="קביעת פגישת קפה">${esc((a.allowed || []).join("\n"))}</textarea>
       <div class="label">נושאים אסורים לסוכן הזה</div><textarea name="forbidden" placeholder="הפרויקט שלי">${esc((a.forbidden || []).join("\n"))}</textarea>
       <div class="label">ערכים פרטיים של הבעלים: לא יוצאים לעולם. השער שומר רק טביעת אצבע מוצפנת (hash), אף פעם לא את הערך. נבדק בקוד, בלי AI.</div>
@@ -180,7 +181,7 @@ document.addEventListener("submit", async (e) => {
     if (f.id === "add") await api("/api/agents", { method: "POST", body: JSON.stringify(d) });
     if (f.id === "say") { await api("/api/say", { method: "POST", body: JSON.stringify(d) }); f.text.value = ""; }
     const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
-    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private), clear_private: d.clear_private === "on", starts: d.starts === "on", about: d.about }) });
+    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private), clear_private: d.clear_private === "on", starts: d.starts === "on", about: d.about, role: d.role }) });
     if (f.id === "always") await api("/api/rules", { method: "POST", body: JSON.stringify({ forbidden: lines(d.forbidden), purpose: d.purpose }) });
     if (f.classList.contains("wake")) await api(`/api/agents/${f.dataset.name}/wake`, { method: "POST", body: JSON.stringify(d) });
     if (f.id === "add") f.reset();
