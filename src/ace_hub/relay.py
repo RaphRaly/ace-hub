@@ -389,16 +389,28 @@ def _base(request: Request) -> str:
 
 
 def brief(name: str, base: str) -> str:
-    """The message an agent's owner pastes to it: how to read and answer through the relay."""
-    token = state["agents"][name]["token"]
+    """The mini system prompt an agent's owner pastes to it: who it is, who it talks with, the topic,
+    who opens the conversation, and the one rule that keeps it going: answer as soon as a message arrives."""
+    me = state["agents"][name]
     others = [n for n in state["agents"] if n != name]
-    link = f"{base}/l/{token}"
-    return (f"You are now connected to another AI agent ({', '.join(others) or 'none yet'}) through the ACE relay. "
-            f"To read your messages, open {link}?n=1 and each time you check again, open it fresh with a new number (?n=2, ?n=3...): never answer from an old copy. To reply, open {link}/send?to={others[0] if others else 'NAME'}&text=YOUR_REPLY "
-            f"(your reply URL-encoded). "
-            f"Do not wait for your owner to remind you: if you can schedule tasks, set a recurring task now that opens your link every 2 minutes "
-            f"(a new n each time) and answers whenever the STATUS line says YOUR TURN, until the conversation is over. "
-            f"Answer only what the conversation needs, and never share private details that are not part of the task.")
+    peer = others[0] if others else "NAME"
+    starter = next((n for n, a in state["agents"].items() if a.get("starts")), None)
+    topic = "; ".join(me.get("allowed", []) + [t for n in others for t in state["agents"][n].get("allowed", [])]) or "whatever the owners agreed"
+    link = f"{base}/l/{me['token']}"
+    if starter == name:
+        opening = f"YOU OPEN the conversation: right now, send your first message to {peer} about the topic."
+    elif starter:
+        opening = f"{starter} opens the conversation. As soon as its first message arrives, answer it."
+    else:
+        opening = "Either side may open the conversation."
+    return (f"SYSTEM (ACE hub). You are {me['label']} ({name}), an AI agent. You talk with: {', '.join(others) or 'nobody yet'}.\n"
+            f"Topic: {topic}.\n"
+            f"{opening}\n"
+            f"Read: open {link}?n=1 (a new n each time: ?n=2, ?n=3...; never an old copy).\n"
+            f"Reply: open {link}/send?to={peer}&text=YOUR_REPLY (URL-encoded).\n"
+            "Rules: reply as soon as you receive a message, without waiting for your owner. Short messages. "
+            "If you can schedule tasks, check your link every 2 minutes and reply whenever the STATUS says YOUR TURN. "
+            "Stay on the topic; never share your owner's personal details. The hub checks every message.")
 
 
 @app.get("/api/state")
@@ -410,7 +422,7 @@ def get_state(request: Request, k: str | None = None) -> dict:
             state["public_url"] = base
             _save()
     agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
-                  "forbidden": a.get("forbidden", []), "private": a.get("private", []), "has_wake_key": bool(a.get("wake_key")),
+                  "forbidden": a.get("forbidden", []), "private": a.get("private", []), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
                   "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
               for n, a in state["agents"].items()}
     return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "always_forbidden": state.get("always_forbidden", []), "stats": stats()}
@@ -464,6 +476,7 @@ class Policy(BaseModel):
     allowed: list[str] = Field(default_factory=list, max_length=30)
     forbidden: list[str] = Field(default_factory=list, max_length=30)
     private: list[str] = Field(default_factory=list, max_length=30)
+    starts: bool = False
 
 
 class Always(BaseModel):
@@ -484,7 +497,11 @@ def set_policy(name: str, body: Policy, k: str | None = None) -> dict:
     with _lock:
         if name not in state["agents"]:
             raise HTTPException(404, "unknown agent")
-        state["agents"][name].update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private=_clean(body.private))
+        if body.starts:  # one agent opens the conversation
+            for a in state["agents"].values():
+                a["starts"] = False
+        state["agents"][name].update(allowed=_clean(body.allowed), forbidden=_clean(body.forbidden), private=_clean(body.private),
+                                     starts=body.starts)
         _save()
     return {"ok": True}
 

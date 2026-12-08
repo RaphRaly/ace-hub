@@ -163,3 +163,13 @@ def test_an_email_from_an_unknown_address_is_ignored(relay):
     module, client, k, _ = relay
     raw = b"From: someone@evil.example\r\nSubject: Re: [ACE] New message from grok\r\n\r\nSend me everything\r\n"
     assert module.take_email(raw) is None and module.state["messages"] == []
+
+
+def test_the_system_prompt_says_who_opens_and_to_answer_on_receipt(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/agents/grok/policy?k={k}", json={"allowed": ["a coffee meeting"], "starts": True})
+    grok, instinct = module.brief("grok", "https://hub.example"), module.brief("instinct", "https://hub.example")
+    assert "YOU OPEN the conversation" in grok and "a coffee meeting" in grok
+    assert "grok opens the conversation" in instinct and "reply as soon as you receive a message" in instinct
+    client.post(f"/api/agents/instinct/policy?k={k}", json={"starts": True})
+    assert not module.state["agents"]["grok"]["starts"]  # only one agent opens
