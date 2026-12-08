@@ -453,7 +453,13 @@ class Push(BaseModel):
 
 
 def _base(request: Request) -> str:
-    return os.environ.get("ACE_PUBLIC_URL") or str(request.base_url).rstrip("/")
+    """The address agents must use: the public one, even when the owner's page is opened on localhost."""
+    seen = str(request.base_url).rstrip("/")
+    if os.environ.get("ACE_PUBLIC_URL"):
+        return os.environ["ACE_PUBLIC_URL"]
+    if seen.startswith(("http://127.0.0.1", "http://localhost")) and state.get("public_url"):
+        return state["public_url"]
+    return seen
 
 
 def brief(name: str, base: str) -> str:
