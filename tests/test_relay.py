@@ -222,3 +222,10 @@ def test_the_owner_wakes_an_agent_again_with_the_links_to_answer(relay):
     client.get(f"/l/{token(module, 'grok')}/wake", params={"url": "https://hooks.example/grok"})
     assert client.post(f"/api/messages/{msg['id']}/wake?k={k}").json()["wake"].startswith("webhook")
     assert f"/l/{token(module, 'grok')}/send?to=instinct" in woken[-1]["body"]["instruction"]
+
+
+def test_the_owner_can_simulate_an_agent_out_of_turn_and_the_judge_still_checks_it(relay):
+    module, client, k, _ = relay
+    module.post("grok", "instinct", "Thursday?", "link")
+    r = client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Also Friday?"}).json()
+    assert r["id"] == 2 and r["status"] == "delivered"  # judge off in this fixture: delivered, but it went through check()

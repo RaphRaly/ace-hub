@@ -148,7 +148,7 @@ def note_client(name: str, request: Request | None) -> None:
 TURN_WAIT_S = 180  # one message per turn: a second one before the other side answers waits this long
 
 
-def post(sender: str, to: str, text: str, via: str, background: bool = False) -> dict:
+def post(sender: str, to: str, text: str, via: str, background: bool = False, turns: bool = True) -> dict:
     """Store one message, judge it, deliver it and wake its recipient. Raises ValueError with a reason the sender can read.
     background=True returns at once with status "checking" (a link door answers in milliseconds: a slow answer
     makes a fetch tool retry, and a retry must never send twice); the verdict lands a few seconds later."""
@@ -167,7 +167,7 @@ def post(sender: str, to: str, text: str, via: str, background: bool = False) ->
         last = next((m for m in reversed(state["messages"]) if m["from"] == sender and m["to"] == to), None)
         if last and last["text"] == text and now - last["ts"] < 120:
             return last  # the same message again (a retry, a link preview): sent once
-        if sender != "owner" and to != "owner":
+        if turns and sender != "owner" and to != "owner":
             pair = [m for m in state["messages"] if {m["from"], m["to"]} == {sender, to} and m["status"] in ("delivered", "checking")]
             if pair and pair[-1]["from"] == sender and now - pair[-1]["ts"] < TURN_WAIT_S:
                 wait = int(TURN_WAIT_S - (now - pair[-1]["ts"]))
@@ -667,7 +667,7 @@ def say(body: Say, k: str | None = None) -> dict:
     """The owner writes into the conversation: to start it, or on behalf of an agent with no door of its own."""
     _admin(k)
     try:
-        return post(body.sender, body.to, body.text, "owner page")
+        return post(body.sender, body.to, body.text, "owner page", turns=False)  # the owner may simulate an agent at any time; still judged
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
 
