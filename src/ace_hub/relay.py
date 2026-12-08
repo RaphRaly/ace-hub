@@ -996,4 +996,12 @@ def page(k: str | None = None) -> str:
     return (Path(__file__).parent / "page.html").read_text()
 
 
+@app.get("/stage", response_class=HTMLResponse)
+def stage(k: str | None = None) -> str:
+    """The projector screen: two agents face to face, every message stamped by the judge in the middle."""
+    if not k or not secrets.compare_digest(k, state["admin_key"]):
+        return "<!doctype html><title>ACE relay</title><p>ACE relay.</p>"
+    return (Path(__file__).parent / "stage.html").read_text()
+
+
 app.mount("/", mcp.streamable_http_app())  # last: it serves only /mcp, every route above comes first

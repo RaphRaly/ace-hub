@@ -229,3 +229,9 @@ def test_the_owner_can_simulate_an_agent_out_of_turn_and_the_judge_still_checks_
     module.post("grok", "instinct", "Thursday?", "link")
     r = client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Also Friday?"}).json()
     assert r["id"] == 2 and r["status"] == "delivered"  # judge off in this fixture: delivered, but it went through check()
+
+
+def test_the_stage_screen_needs_the_owner_key(relay):
+    module, client, k, _ = relay
+    assert "השופט" in client.get(f"/stage?k={k}").text
+    assert "השופט" not in client.get("/stage?k=nope").text and "השופט" not in client.get("/stage").text
