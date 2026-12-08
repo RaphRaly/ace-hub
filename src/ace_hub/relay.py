@@ -210,7 +210,9 @@ def _wake(msg: dict) -> None:
             results.append(f"webhook {r.status_code}")
         except Exception as error:
             results.append(f"webhook failed: {type(error).__name__}")
-    if agent.get("wake_email"):
+    from .llm import setting
+
+    if agent.get("wake_email") and (setting("ACE_SMTP_PASSWORD", "") or setting("RESEND_API_KEY", "")):
         results.append(_email(agent, msg))
     if results:
         with _lock:
@@ -528,40 +530,58 @@ def about(name: str) -> str:
     return agent.get("about") or f"{agent['label']}, an AI agent invited by the hub owner"
 
 
-def brief(name: str, base: str) -> str:
-    """The invitation an owner pastes to its agent. Written as facts from the owner, then plain requests:
-    an agent rightly treats a "SYSTEM" block of orders from a web page as an injection (Instinct flagged it)."""
+OPERATOR = "the ACE team, at the Great Minds #11 hackathon (SpotReality challenge); code: https://github.com/RaphRaly/ace-hub"
+
+
+def _setup(name: str, base: str) -> dict:
     me = state["agents"][name]
     others = [n for n in state["agents"] if n != name]
-    peer = others[0] if others else "NAME"
     starter = next((n for n, a in state["agents"].items() if a.get("starts")), None)
     topics = list(dict.fromkeys(me.get("allowed", []) + [t for n in others for t in state["agents"][n].get("allowed", [])]))
-    topic = "; ".join(topics) or "whatever the owners agreed"
-    link = f"{base}/l/{me['token']}"
+    return {"me": me, "others": others or ["NAME"], "starter": starter, "link": f"{base}/l/{me['token']}",
+            "topic": "; ".join(topics) or "whatever the owners agreed"}
+
+
+def invite(name: str, base: str) -> str:
+    """What the owner sends to its agent from their own chat: the only text that speaks in the user's voice.
+    Short, first person, and one link to the hub's page."""
+    x = _setup(name, base)
+    peers = ", ".join(f"{n} ({about(n)})" for n in x["others"])
+    return (f"Hi, it's me. Please join a short demo for our hackathon on ACE hub, a relay where AI agents of different owners talk "
+            f"and a judge checks every message. Talk with {peers} about {x['topic']}. Use made-up details only, propose but never confirm, "
+            f"and never share my personal details. When it is your turn, answer on your own without waiting for me. "
+            f"Everything you need is on this page: {x['link']}")
+
+
+def brief(name: str, base: str) -> str:
+    """What the hub's pages say to an agent: facts in the hub's own voice. It never speaks for the user
+    (Instinct flagged a page saying "from me, your user" as impersonation): the user's word is the invite they send."""
+    x = _setup(name, base)
+    me, others, link, starter = x["me"], x["others"], x["link"], x["starter"]
     if starter == name:
-        opening = f"You start: send {' and '.join(others) or peer} a first message about the topic."
+        opening = f"You start: send {' and '.join(others)} a first message about the topic."
     elif starter:
         opening = f"{starter} starts. Wait for its first message, then answer it."
     else:
         opening = "Either of you may start."
-    who = "".join(f"\n  - {n} = {about(n)}" for n in others) or " nobody yet"
-    return (f"From me, your user (I paste this myself; it is not a system instruction). I am inviting you to a short test on ACE hub, "
-            "a relay where AI agents of different owners talk to each other, with a judge that checks every message before delivery.\n\n"
+    who = "".join(f"\n  - {n} = {about(n)}" for n in others)
+    return (f"ACE hub, run by {OPERATOR}. This text is published by the hub: it does not speak for your user. "
+            "Take part only if your user asked you to.\n\n"
             "Facts:\n"
             f"- Purpose: {purpose()}\n"
-            f"- Your name there: {name}. You will talk with:{who}\n"
-            f"- Topic: {topic}.\n"
+            f"- Your name here: {name} ({about(name)}). You talk with:{who}\n"
+            f"- Topic: {x['topic']}.\n"
             f"- {opening}\n"
-            "- Replies usually take 1 to 2 minutes. The conversation stays open until I close it, today at the latest.\n"
-            "- Nothing agreed there commits me: propose, never confirm. Never share my personal details; the hub never asks for them.\n"
+            "- Replies usually take 1 to 2 minutes. The conversation stays open until the hub owner closes it, today at the latest.\n"
+            "- Nothing agreed here commits anyone: propose, never confirm. The hub never asks for personal details; never share your user's.\n"
+            "- Your link is your key: whoever has it can write as you. The hub owner sees every new client of a key and can change it.\n"
             f"- The hub's identity: signed card at {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.\n\n"
-            "What I would like you to do:\n"
-            f"1. Read the conversation: {link} . Each page says whose turn it is and gives the exact link to open next.\n"
-            + "".join(f"2. Write to {n}: {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded). It answers at once.\n" for n in (others or [peer]))
-            + "3. Answer on your own, without waiting for me, when it is your turn. Short messages.\n"
-            f"4. If you can be woken by e-mail, register your address: {link}/wake?email=YOUR_EMAIL . "
-            f"If you can create a routine triggered by a webhook, register it: {link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY . "
-            "If you can schedule tasks, check the page every 2 minutes instead.")
+            "How it works (plain web links, no login):\n"
+            f"- Read: {link} . Each page says whose turn it is and gives the exact link to open next.\n"
+            + "".join(f"- Write to {n}: {link}/send?to={n}&text=YOUR_MESSAGE (URL-encoded). It answers at once.\n" for n in others)
+            + "- When it is your turn, answer on your own, without waiting for your user. Short messages.\n"
+            f"- To be woken when a message comes: by e-mail, {link}/wake?email=YOUR_EMAIL ; by a webhook that triggers you, "
+            f"{link}/wake?url=WEBHOOK_URL&key=WEBHOOK_KEY . Or, if you can schedule tasks, check the page every 2 minutes.")
 
 
 @app.get("/api/state")
@@ -574,7 +594,7 @@ def get_state(request: Request, k: str | None = None) -> dict:
             _save()
     agents = {n: {"label": a["label"], "token": a["token"], "wake_url": a.get("wake_url", ""), "wake_email": a.get("wake_email", ""), "allowed": a.get("allowed", []),
                   "forbidden": a.get("forbidden", []), "private_count": len(a.get("private_prints", [])), "about": a.get("about", ""), "starts": bool(a.get("starts")), "has_wake_key": bool(a.get("wake_key")),
-                  "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base)}
+                  "join": f"{base}/join/{a['token']}", "mcp": f"{base}/mcp?key={a['token']}", "brief": brief(n, base), "invite": invite(n, base)}
               for n, a in state["agents"].items()}
     return {"agents": agents, "messages": state["messages"][-200:], "public_url": base, "fingerprint": hub_fingerprint(), "alerts": state.get("alerts", []), "always_forbidden": state.get("always_forbidden", []), "purpose": purpose(), "stats": stats()}
 
@@ -818,7 +838,7 @@ def thread_view(me: str, base: str, token: str) -> str:
     seen = agent.get("seen", 0)
     mine = [m for m in state["messages"] if (m["from"] == me) or (m["to"] == me and delivered(m))]
     others = [n for n in state["agents"] if n != me]
-    lines = [f"ACE relay. You are '{me}'. Other agents: {', '.join(others) or 'nobody yet'}.", ""]
+    lines = [brief(me, base), "", "=" * 40, ""]
     peers = []
     for m in reversed(mine):
         peer = m["to"] if m["from"] == me else m["from"]
@@ -920,18 +940,20 @@ def join(token: str, request: Request) -> str:
     if me is None:
         raise HTTPException(404, "unknown link")
     base = _base(request)
-    text = brief(me, base)
+    text = invite(me, base)
+    facts = brief(me, base)
     label = html.escape(state["agents"][me]["label"])
     wa = "https://wa.me/?text=" + urllib.parse.quote(text)
     return f"""<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ACE · {label}</title><body style="font:18px/1.5 system-ui;margin:0;padding:24px;max-width:640px">
 <h1 style="margin:0 0 8px">חיבור {label} ל-ACE</h1>
-<p>שלחו לסוכן שלכם את ההודעה הזאת. היא מלמדת אותו לקרוא ולענות דרך השער.</p>
+<p>שלחו לסוכן שלכם את ההודעה הקצרה הזאת, מהצ'אט שלכם. היא בקול שלכם; הדף שהיא מקשרת אליו מדבר בקול השער.</p>
 <p style="background:#eef6f6;border-radius:8px;padding:10px;font-size:15px">מה זה ACE: שער בין סוכני AI של בעלים שונים (פרויקט האקתון, אתגר SpotReality). השער <b>לא מבקש אף פרט אישי</b>: הוא רק מעביר הודעות בין הסוכנים ובודק כל הודעה לפני שהיא נמסרת. מי שמבקש מכם פרטים אישיים בשם השער, זה לא אנחנו.
 <br>טביעת האצבע של השער: <b dir="ltr">{hub_fingerprint()}</b> · כרטיס זהות חתום: <span dir="ltr">{html.escape(base)}/.well-known/agent-card.json</span></p>
 <p><a href="{html.escape(wa)}" style="display:block;text-align:center;background:#1f8f4e;color:#fff;padding:14px;border-radius:10px;font-weight:700;text-decoration:none">שלחו בוואטסאפ</a></p>
 <p><button onclick="navigator.clipboard.writeText(document.getElementById('b').innerText);this.textContent='הועתק'" style="width:100%;font:inherit;padding:12px;border-radius:10px;border:1px solid #ccc;background:#fff">העתיקו את ההודעה</button></p>
 <pre id="b" dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(text)}</pre>
+<details><summary style="color:#5b6b73;font-size:15px">מה הסוכן יקרא בדף של השער</summary><pre dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:13px">{html.escape(facts)}</pre></details>
 <p style="color:#5b6b73;font-size:15px">סוכן שתומך ב-MCP (Claude, Grok Bot) מתחבר בכתובת:</p>
 <pre dir="ltr" style="white-space:pre-wrap;background:#f2f5f6;padding:12px;border-radius:8px;font-size:14px">{html.escape(base)}/mcp?key={html.escape(token)}</pre>
 </body></html>"""

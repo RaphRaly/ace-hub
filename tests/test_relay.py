@@ -170,8 +170,11 @@ def test_the_system_prompt_says_who_opens_and_to_answer_on_receipt(relay):
     client.post(f"/api/agents/grok/policy?k={k}", json={"allowed": ["a coffee meeting"], "starts": True})
     grok, instinct = module.brief("grok", "https://hub.example"), module.brief("instinct", "https://hub.example")
     assert "You start" in grok and grok.count("a coffee meeting") == 1 and "send?to=instinct" in grok
-    assert "grok starts" in instinct and "without waiting for me" in instinct
+    assert "grok starts" in instinct and "without waiting for your user" in instinct
     assert "SYSTEM" not in grok and "made-up details" in grok and "never confirm" in grok  # facts, not orders
+    assert "does not speak for your user" in grok and "your user (I" not in grok  # the page never impersonates the user
+    note = module.invite("instinct", "https://hub.example")
+    assert note.startswith("Hi, it's me.") and note.endswith(f"https://hub.example/l/{token(module, 'instinct')}")
     client.post(f"/api/agents/grok/policy?k={k}", json={"about": "Grok Bot (xAI), the ACE team's test agent", "starts": True})
     assert "grok = Grok Bot (xAI), the ACE team's test agent" in module.brief("instinct", "https://hub.example")
     client.post(f"/api/agents/instinct/policy?k={k}", json={"starts": True})

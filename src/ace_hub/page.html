@@ -97,10 +97,11 @@ function card(name, a) {
       <img src="/qr/${esc(a.token)}.svg" alt="QR להזמנת ${esc(a.label)}" width="150" height="150" style="flex:none;background:#fff">
       <div style="display:grid;gap:6px;min-width:0">
         <div class="label">הזמנה: סרקו בטלפון של בעל הסוכן, או שלחו לו את הקישור</div><div class="url">${esc(a.join)}</div>
-        <div class="row"><button class="ghost" type="button" data-copy="${esc(a.join)}">העתיקו קישור</button><button class="ghost" type="button" data-copy="${esc(a.brief)}">העתיקו הודעה</button><button class="ghost" type="button" data-copy="${esc(a.mcp)}">העתיקו MCP</button></div>
+        <div class="row"><button class="ghost" type="button" data-copy="${esc(a.join)}">העתיקו קישור</button><button class="ghost" type="button" data-copy="${esc(a.invite)}">העתיקו הודעה לסוכן</button><button class="ghost" type="button" data-copy="${esc(a.mcp)}">העתיקו MCP</button></div>
       </div>
     </div>
-    <details open><summary class="label">ההזמנה לסוכן (להדביק לו)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
+    <details open><summary class="label">ההודעה שאתם שולחים לסוכן (בקול שלכם)</summary><div class="url" style="white-space:pre-wrap">${esc(a.invite)}</div></details>
+    <details><summary class="label">מה הסוכן יקרא בדף של השער (בקול השער)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
     <form class="policy" data-name="${esc(name)}">
       <div class="label">מי הסוכן ושל מי (נאמר לסוכן השני)</div><input name="about" class="ltr" style="width:100%" value="${esc(a.about || "")}">
       <div class="label">נושאים מותרים</div><textarea name="allowed" placeholder="קביעת פגישת קפה">${esc((a.allowed || []).join("\n"))}</textarea>
