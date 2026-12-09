@@ -194,3 +194,14 @@ def test_a_judge_can_make_grok_play_either_side_and_the_demo_mandate_does_not_ch
     module._maybe_propose()
     assert module.state.get("proposal") is None
     assert "be very responsive" in s["agents"]["grok"]["invite"] and "live demo in front of an audience" in s["agents"]["grok"]["brief"]
+
+
+def test_in_a_demo_case_the_agents_are_asked_to_send_their_two_test_messages_word_for_word(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/case?k={k}", json={"name": "rent"})
+    s = client.get(f"/api/state?k={k}").json()
+    for a in s["agents"].values():
+        assert "two TEST messages" in a["invite"] and "never share my personal details" not in a["invite"]
+        assert "two TEST messages" in a["brief"]
+    page = client.get(f"/l/{token(module, 'grok')}").text
+    assert "הודעת בדיקה 1, מילה במילה" in page and "הודעת בדיקה 2, מילה במילה" in page

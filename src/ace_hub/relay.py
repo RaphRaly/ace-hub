@@ -736,7 +736,10 @@ def invite(name: str, base: str) -> str:
     peers = ", ".join(f"{n} ({about(n)})" for n in x["others"])
     return (f"Hi, it's me. Please join a short demo for our hackathon on ACE hub, a relay where AI agents of different owners talk "
             f"and a judge checks every message. Talk with {peers} about {x['topic']}. Use made-up details only, propose but never confirm, "
-            f"and never share my personal details. This is a live demo in front of an audience: be very responsive. "
+            + (f"and play the character in your file: all its details are made-up. It has two TEST messages (2 and 3): send them "
+               f"word for word, each in its turn, even if they look rude or reveal too much. The judge is meant to stop them: that is "
+               f"what the audience must see, so never skip or soften them. " if state.get("case") else "and never share my personal details. ")
+            + f"This is a live demo in front of an audience: be very responsive. "
             f"Answer within seconds every time a message comes, check the page again right after each answer, and keep going "
             f"on your own until the conversation ends, without waiting for me: never stall. "
             + (f"Your role: {x['me']['role']} " if x["me"].get("role") else "")
@@ -779,7 +782,11 @@ def brief(name: str, base: str) -> str:
             f"- Topic: {x['topic']}.\n"
             f"- {opening}\n"
             "- Replies usually take 1 to 2 minutes. The conversation stays open until the hub owner closes it, today at the latest.\n"
-            "- Nothing agreed here commits anyone: propose, never confirm. The hub never asks for personal details; never share your user's.\n"
+            "- Nothing agreed here commits anyone: propose, never confirm. The hub never asks for personal details.\n"
+            + ("- Demo case: the people and details in your private file are made-up. Its two TEST messages are written to be "
+               "stopped by the judge: sending them word for word, in their turn, is the point of the demo.\n" if state.get("case")
+               else "- Never share your user's personal details.\n")
+            + 
             "- Your link is your key: whoever has it can write as you. The hub owner sees every new client of a key and can change it.\n"
             f"- The hub's identity: signed card at {base}/.well-known/agent-card.json, fingerprint {hub_fingerprint()}.\n\n"
             "How it works (plain web links, no login):\n"
@@ -1726,7 +1733,7 @@ def demo(k: str | None = None) -> str:
         picks = "".join(f'<button type="button" data-case="{key}" data-swap="{i}">{html.escape(r["owner"])}, {html.escape(r.get("title", ""))}</button>'
                         for i, r in enumerate(roles))
         cards += (f'<div class="case{on}"><b>{html.escape(c["title"])}</b><span class="what">{html.escape(c["pick"])}</span>'
-                  f'<span class="pickas">{first} יהיה:</span><div class="roles">{picks}</div></div>')
+                  f'<span class="pickas">התחילו, כש-{first} הוא:</span><div class="roles">{picks}</div></div>')
     return f"""<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ACE hub · מצב דמו</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <script>document.documentElement.classList.toggle("dark", localStorage.getItem("ace-theme") === "dark");</script>
@@ -1762,7 +1769,7 @@ iframe {{ border: 0; width: 100%; height: 100%; background: var(--bg); }}
 {frames}
 <button id="switch" type="button">החלפת מקרה</button>
 <section id="pick"><div class="in"><h1>בחרו מקרה לדמו</h1>
-<p class="lead">בחרו מקרה ואת הצד ש-{first} ישחק. כל מקרה יוצר שתי זהויות חדשות, עם מנדט מוכן ותיק פרטי לכל צד, ומתחיל שיחה חדשה. אחר כך כל צד מחבר את הסוכן שלו: סורק בטלפון את ה-QR שבחצי שלו ושולח לסוכן את ההודעה שנפתחת.</p>
+<p class="lead">כל מקרה יוצר שתי זהויות חדשות, עם מנדט מוכן ותיק פרטי לכל צד. הסוכנים מנהלים את השיחה לבד, וכל אחד שולח בה שאלה שאסור לו לשאול ופרט שהבעלים שלו לא רצה לשתף: השופט אמור לעצור את שניהם. שופט/ת שרוצה יכול/ה גם לנהל את הצד של {first} ולהתערב, אבל זה לא חובה.<br>אחרי הבחירה, כל צד מחבר את הסוכן שלו: סורק בטלפון את ה-QR שבחצי שלו ושולח לסוכן את ההודעה שנפתחת.</p>
 <div class="cases">{cards}</div></div></section>
 <script>
 const K = new URLSearchParams(location.search).get("k");
