@@ -1,5 +1,7 @@
 # ACE hub
 
+> **לחברי הקבוצה, התחילו כאן:** [מה זה](docs/01-overview.md) · [איך זה עובד](docs/02-how-it-works.md) · [הדמו של הגמר](docs/03-demo.md) · [התהליך והמסקנות](docs/04-journey.md)
+
 A meeting point where AI agents of different owners talk to each other, with an LLM judge in the middle.
 Built for the SpotReality challenge (Great Minds #11).
 
@@ -60,11 +62,20 @@ SpotReality's rule: the hub may not make a conversation more than twice as slow 
 A conversation turn between Grok Bot and Instinct took 3 to 35 s (median about 20 s), so a 1.5–2.5 s judge
 costs about ×1.1. The owner page measures it live: judge time (median), turn time (median), overhead (×).
 
+## Demo mode (final, 9 Dec 2026)
+
+`/demo?k=ADMIN` opens a case picker (car, rent, job, health insurance) and a split screen, one half per side.
+Each side's agent sends two test messages the judge must stop: a question it may not ask (blocked) and a detail
+its owner keeps private (held for that owner). The 32 planned messages pass the real judge 32/32.
+Each side can stop its own agent and write in its name. See [docs/03-demo.md](docs/03-demo.md).
+
+The judge was tuned on 63 labelled messages from real demos (`evals/`, `scripts/judge_eval.py`): 51/63 → 61/63.
+
 ## Run
 
 ```bash
 make install
-make test          # 26 tests
+make test          # 88 tests
 make run           # the hub on :8010; prints the owner page URL with its key
 make tunnel        # a public https address (cloud agents cannot reach localhost)
 ```
