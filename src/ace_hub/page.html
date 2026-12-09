@@ -3,192 +3,713 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ACE relay</title>
+<title>ACE hub</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script>document.documentElement.classList.toggle("dark", localStorage.getItem("ace-theme") === "dark");</script>
+<link rel="stylesheet" href="/assets/vault.css">
+<script src="/assets/vault.js"></script>
 <style>
-  :root { --ink:#13232b; --mute:#5b6b73; --line:#d9e2e5; --pen:#0f5c63; --pen-soft:#e3f1f1; --warm:#fbf1e4; --warm-line:#e9c99a; --bad:#a8322d; }
-  * { box-sizing: border-box; }
-  body { margin:0; font: 17px/1.5 Heebo, "Segoe UI", system-ui, sans-serif; color:var(--ink); background:#fbfcfc; }
-  main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 80px; display:grid; gap:24px; }
-  h1 { margin:0; font-size: 34px; } h2 { margin:0 0 10px; font-size: 20px; }
-  .sub { color:var(--mute); margin:4px 0 0; }
-  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; display:grid; gap:10px; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  code, .ltr { direction:ltr; unicode-bidi:isolate; font-family: ui-monospace, Menlo, monospace; font-size:13px; }
-  .url { background:#f2f5f6; border-radius:6px; padding:6px 8px; word-break:break-all; direction:ltr; text-align:left; font: 13px ui-monospace, Menlo, monospace; }
-  input, textarea, select { font:inherit; border:1px solid var(--line); border-radius:6px; padding:8px 10px; background:#fff; }
-  textarea { width:100%; min-height:70px; }
-  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:8px 14px; background:var(--pen); color:#fff; cursor:pointer; }
-  button.ghost { background:transparent; color:var(--pen); border:1px solid var(--line); }
-  button:focus-visible, input:focus-visible, textarea:focus-visible { outline:3px solid #7fc4c8; outline-offset:2px; }
-  .label { font-size:13px; color:var(--mute); font-weight:600; }
-  .warn { background:var(--warm); border:1px solid var(--warm-line); border-radius:8px; padding:10px 12px; }
-  #talk { display:grid; gap:10px; }
-  .msg { max-width: 72%; border-radius:12px; padding:10px 14px; border:1px solid var(--line); background:#fff; }
-  .msg.a { justify-self:start; background:var(--pen-soft); border-color:#b9dcdc; }
-  .msg.b { justify-self:end; background:var(--warm); border-color:var(--warm-line); }
-  .msg.owner { justify-self:center; background:#f2f5f6; }
-  .meta { font-size:13px; color:var(--mute); display:flex; gap:10px; flex-wrap:wrap; }
-  .hop { font-size:12px; color:var(--pen); direction:ltr; unicode-bidi:isolate; }
-  .empty { color:var(--mute); }
-  .msg.held { border:2px dashed #c98a1a; } .msg.blocked { border:2px solid var(--bad); opacity:.85; }
-  .verdict { font-size:14px; border-radius:6px; padding:6px 8px; margin-top:6px; }
-  .verdict.delivered { background:#e7f4ec; color:#1d6b3f; } .verdict.held { background:#fff3dc; color:#7a4d00; } .verdict.blocked { background:#fbe7e6; color:var(--bad); }
-  .stats { display:flex; gap:18px; flex-wrap:wrap; font-size:15px; }
-  .stats b { font-size:22px; display:block; }
+  /* The owner page, in the Vault app's design. Three views on the bottom nav: history (left), ACE (centre), judge (right). */
+  body { font-size: 15px; line-height: 1.55; }
+  main { margin: 0 auto; max-width: 92rem; padding: 24px 16px 170px; display: grid; gap: 20px; }
+  .vtop-in { max-width: 92rem; }
+  @media (min-width: 1100px) { main { padding-inline: 40px; } .vtop-in { padding-inline: 40px; } }
+  @media (min-width: 640px) { main { padding: 28px 24px 180px; } }
+  h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  [hidden] { display: none !important; }
+  section[data-view] { display: none; gap: 20px; }
+  /* One motion language for the page: the same easing everywhere, .4s to open or close a block, .25s for small things. */
+  :root { --ease: cubic-bezier(.2, .8, .2, 1); --t-open: .4s; --t-small: .25s; }
+  @keyframes appear { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  body[data-view="home"] section[data-view="home"], body[data-view="history"] section[data-view="history"], body[data-view="judge"] section[data-view="judge"] { display: grid; animation: appear var(--t-open) var(--ease) both; }
+  /* A block that comes into view (the conversation, the summary panel, the actions, a past conversation) rises in the same way. */
+  #chat, #past-chat, #ended, #live-actions, #qr-hint, .alert { animation: appear var(--t-open) var(--ease) both; }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .head p { margin-top: 4px; font-size: 14px; }
+  .card { border-radius: 16px; border: 1px solid var(--line); background: var(--surface); padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .spread { justify-content: space-between; }
+  input, textarea, select { font-size: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); color: var(--fg); min-width: 0; outline: none; font-family: inherit; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); box-shadow: var(--glow-soft); }
+  label.f { display: grid; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .vbtn.sm { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 10px; }
+  details > summary { cursor: pointer; list-style: none; font-size: 13px; font-weight: 500; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "›"; display: inline-block; transition: transform var(--t-small) var(--ease); font-size: 16px; line-height: 1; }
+  details[open] > summary::before { transform: rotate(90deg); }
+  details[open] > summary { margin-bottom: 10px; color: var(--fg); }
+  pre { direction: ltr; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 10px 12px; font: 12px/1.6 var(--mono); text-align: left; }
+  .alerts { display: grid; gap: 10px; }
+  .alert { border-radius: 16px; border: 1px solid var(--fg); background: var(--surface); padding: 12px 14px; display: grid; gap: 8px; box-shadow: inset -4px 0 0 var(--fg); }
+  .orb { display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: var(--glow); flex: none; }
+
+  /* ACE (centre): the QR codes first; once the conversation starts, the live panel, then the conversation itself. */
+  .hero { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 28px 0 4px; }
+  .hero .orb { width: 64px; height: 64px; font-size: 28px; margin-bottom: 6px; }
+  .hero h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.03em; }
+  @media (min-width: 640px) { .hero h1 { font-size: 34px; } }
+  .hero p { max-width: 46ch; color: var(--muted); font-size: 15px; }
+  .hero .row { justify-content: center; margin-top: 4px; }
+  .hint { text-align: center; display: grid; justify-items: center; gap: 10px; }
+  .ended { text-align: center; justify-items: center; border-color: var(--fg); }
+  /* Cards side by side share their rows: the buttons sit on one line, the settings at the bottom. */
+  .agents { display: grid; column-gap: 16px; row-gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 380px)); justify-content: center; }
+  .agent { grid-row: span 3; display: grid; grid-template-rows: subgrid; row-gap: 12px; padding: 20px 16px 14px; text-align: center; }
+  .agent .top { display: grid; justify-items: center; gap: 10px; align-content: start; }
+  .agent .acts { justify-content: center; align-self: end; }
+  .agent .qr { width: 188px; height: 188px; border-radius: 16px; background: #fff; border: 1px solid var(--line); padding: 8px; }
+  .agent .name { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .agent .state { justify-content: center; }
+  .agent > details { text-align: start; border-top: 1px solid var(--line); padding-top: 10px; align-self: end; position: relative; }
+  .agent > details.pop[open] > summary { margin-bottom: 0; }
+  .pop-body { position: absolute; z-index: 35; top: calc(100% + 10px); left: -10px; right: -10px; max-height: min(70vh, 640px); overflow: auto; display: grid; gap: 10px;
+    border-radius: 16px; border: 1px solid var(--line); background: var(--surface); padding: 12px; box-shadow: var(--shadow-dock); transform-origin: top center; }
+  .agent details .card { background: var(--bg); padding: 12px; }
+  .invite-new { grid-row: span 3; border-style: dashed; background: transparent; text-align: center; justify-items: center; align-content: center; min-height: 300px; }
+  .invite-new .plus { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 50%; border: 1px dashed var(--line); font-size: 24px; color: var(--muted); }
+  .invite-new form { display: grid; gap: 8px; width: 100%; max-width: 260px; }
+  .invite-new .vbtn { width: 100%; }
+  /* When the conversation starts, the QR cards fly away one after the other; the live panel takes their place. */
+  .agents.leaving > .card { animation: qr-out .75s cubic-bezier(.55, 0, .75, .1) both; animation-delay: calc(var(--i) * 110ms); pointer-events: none; }
+  @keyframes qr-out { 0% { transform: none; opacity: 1; } 25% { transform: translateY(8px) scale(1.02); opacity: 1; } 100% { transform: translateY(-90px) scale(.55) rotate(-8deg); opacity: 0; filter: blur(6px); } }
+  .agents.arriving > .card { animation: qr-in .5s cubic-bezier(.2, .9, .3, 1.2) both; animation-delay: calc(var(--i) * 80ms); }
+  @keyframes qr-in { from { transform: translateY(24px) scale(.92); opacity: 0; } to { transform: none; opacity: 1; } }
+  .started { justify-items: center; text-align: center; gap: 16px; padding: 28px 16px; animation: qr-in .55s cubic-bezier(.2, .9, .3, 1.2) both; }
+  .duo { display: flex; align-items: center; width: min(100%, 520px); }
+  .duo .who { display: grid; justify-items: center; gap: 6px; flex: none; width: 120px; font-size: 13px; font-weight: 600; }
+  .duo .who .av { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); font-size: 22px; }
+  .duo .wire { flex: 1; height: 2px; position: relative; background: linear-gradient(90deg, var(--line), var(--accent), var(--line)); }
+  .duo .wire::after { content: ""; position: absolute; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: var(--glow); animation: travel 1.8s ease-in-out infinite; }
+  .duo .wire.back::after { animation-direction: reverse; }
+  @keyframes travel { from { left: 0; } to { left: calc(100% - 8px); } }
+  .duo .orb { width: 48px; height: 48px; font-size: 20px; }
+  /* A conversation: it runs down the page, and its header stays under the top bar exactly as it was before scrolling.
+     The header hides the conversation: messages end at its bottom edge, nothing shows through it, above it or beside it.
+     The strip above the header (and behind its rounded corners) is painted in the card colour, so no text shows above it;
+     overflow: clip keeps the card's rounded corners without making it a scroll box, so the header can still stick. */
+  .chatbox { padding: 0; display: block; overflow: clip; }
+  /* While a conversation is on screen, the top bar is solid: messages that scrolled past the header never show through it. */
+  body[data-view="home"]:has(#chat:not([hidden])) .vtop, body[data-view="home"].past-open .vtop { background: var(--bg); }
+  .chat-scroll { padding: 0 16px 16px; }
+  .chat-head { position: sticky; top: 57px; z-index: 2; margin: 0 -16px 14px; padding: 14px 16px 0; background: var(--surface); }
+  .chat-bar { display: grid; gap: 4px; border-radius: 16px; border: 1px solid var(--line); padding: 8px 10px; box-shadow: var(--shadow-dock);
+    background: color-mix(in srgb, var(--surface) 85%, transparent); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
+  .back-btn { width: 34px; padding: 0; justify-content: center; font-size: 16px; }
+  /* Bottom right of the ACE view, while a conversation runs: start a new one, or end it now and show the codes. */
+  .live-actions { position: sticky; bottom: 112px; z-index: 30; justify-self: start; display: flex; gap: 8px; padding: 6px; border-radius: 16px;
+    background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); box-shadow: var(--shadow-dock); }
+  @media (max-width: 700px) { .live-actions { bottom: 104px; } .live-actions .vbtn span { display: none; } }
+  @media (prefers-reduced-motion: reduce) { .agents.leaving > .card, .agents.arriving > .card, .started { animation: none; } .duo .wire::after { animation: none; left: calc(50% - 4px); } }
+
+  /* Messages: text bubbles with a tail. The first agent on the right, the other on the left; the details above each
+     bubble sit on its own side. */
+  .thread { display: grid; gap: 14px; }
+  .msg { display: grid; gap: 5px; max-width: min(72%, 820px); }
+  .msg.r { justify-self: start; justify-items: start; }
+  .msg.l { justify-self: end; justify-items: end; }
+  .msg.owner { justify-self: center; justify-items: center; }
+  .msg .meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 0 10px; }
+  .msg .meta b { color: var(--fg); font-size: 13px; }
+  .msg.l .meta { flex-direction: row-reverse; }
+  .bub { position: relative; border-radius: 16px; padding: 11px 16px; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.55; font-size: 17px; }
+  .bub::after { content: ""; position: absolute; bottom: 0; width: 12px; height: 16px; background: inherit; }
+  .msg.r .bub { background: var(--accent); color: #fff; border-bottom-right-radius: 6px; }
+  .msg.r .bub::after { right: -6px; clip-path: polygon(0 0, 0 100%, 100% 100%); }
+  .msg.l .bub { background: color-mix(in srgb, var(--fg) 9%, var(--bg)); color: var(--fg); border-bottom-left-radius: 6px; }
+  .msg.l .bub::after { left: -6px; clip-path: polygon(100% 0, 0 100%, 100% 100%); }
+  .msg.owner .bub { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+  .msg.owner .bub::after { display: none; }
+  .msg.stopped .bub { background: var(--bg) !important; color: var(--fg) !important; outline: 1.5px dashed color-mix(in srgb, var(--fg) 40%, transparent); }
+  .msg.stopped .bub::after { display: none; }
+  .msg.blocked .bub { outline-style: solid; outline-color: var(--fg); }
+  .msg .under { display: grid; gap: 4px; padding: 0 6px; }
+  .msg.l .under { justify-items: end; }
+  .msg .verdict { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .msg .reason { font-size: 13px; color: var(--muted); }
+  .msg .why-link { background: none; border: 0; padding: 0; font: inherit; font-size: 11px; text-decoration: underline; color: var(--muted); cursor: pointer; }
+  .decide { display: flex; gap: 8px; margin-top: 2px; }
+  .msg.flash .bub { animation: flash 1.4s ease-out; }
+  @keyframes flash { 0%, 40% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); } 100% { box-shadow: none; } }
+
+  /* History: one small block per finished conversation; open it to read it. */
+  .past-days { display: grid; gap: 26px; }
+  .pday { display: grid; gap: 10px; }
+  .pday-h { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
+  .past { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: stretch; }
+  .arch { align-content: start; }
+  /* A finished conversation: a block that opens the conversation in the ACE view. */
+  .arch { display: grid; gap: 6px; width: 100%; text-align: start; font: inherit; color: var(--fg); cursor: pointer; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); padding: 14px; transition: border-color var(--t-small) var(--ease); }
+  .arch:hover { border-color: var(--accent); }
+  .arch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .arch .t { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+  .arch .s { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  /* While a past conversation is open, the ACE view shows only it. */
+  body.past-open section[data-view="home"] > :not(#past-chat) { display: none !important; }
+  #past-chat .sum { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
+
+  /* Judge: the essentials on top, everything else one click away; then the mandates it applies. */
+  .jtop { gap: 14px; }
+  .jtop .orb { width: 44px; height: 44px; font-size: 20px; }
+  .tiles { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+  .tile { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 10px 12px; display: grid; gap: 2px; }
+  .tile span { font-size: 11px; color: var(--muted); }
+  .tile b { font-size: 24px; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .tile.accent b { color: var(--accent); }
+  .last { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 10px 12px; display: grid; gap: 4px; }
+  /* "Full information": small text on the right, no button frame, with an Enter-key arrow. */
+  .more-btn { justify-self: start; display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 0; font: inherit; font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer; }
+  .more-btn:hover { color: var(--fg); }
+  .more-btn .k { font-size: 15px; line-height: 1; transition: transform var(--t-small) var(--ease); }
+  .more-btn[aria-expanded="true"] .k { transform: scaleY(-1); }
+  #model { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The block opens downward: its height grows from 0 and the content fades in as it is revealed. */
+  .jmore { display: grid; grid-template-rows: 0fr; margin-top: -14px; transition: grid-template-rows var(--t-open) var(--ease), margin-top var(--t-open) var(--ease); }
+  .jmore.open { grid-template-rows: 1fr; margin-top: 0; }
+  .jmore-in { min-height: 0; overflow: hidden; display: grid; gap: 14px; opacity: 0; transform: translateY(-10px); transition: opacity var(--t-small) ease, transform var(--t-open) var(--ease), visibility 0s var(--t-open); visibility: hidden; }
+  .jmore.open .jmore-in { opacity: 1; transform: none; transition: opacity var(--t-open) ease .08s, transform var(--t-open) var(--ease); visibility: visible; }
+  @media (prefers-reduced-motion: reduce) { .jmore, .jmore-in, .jmore.open .jmore-in { transition: none; } }
+  .jpanel { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 12px 14px; display: grid; gap: 10px; min-width: 0; }
+  .conduct { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .cd { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); padding: 12px; display: grid; gap: 6px; }
+  .cd .pct { font-size: 24px; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .cd .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .inspect { display: grid; gap: 12px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .inspect { grid-template-columns: 1fr 1fr; } }
+  .picker { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+  .picker button { flex: none; height: 30px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; color: var(--fg); }
+  .picker button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .picker .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .picker .dot.held { background: var(--muted); } .picker .dot.blocked { background: currentColor; }
+  .json .k { color: var(--accent); } .json .b { font-weight: 700; } .json .n { color: var(--muted); }
+
+  /* The mandate: groups, categories, subcategories; each subcategory has a level the judge applies. */
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tabs button { height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .tabs button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .legend { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mgroup { border-radius: 14px; border: 1px solid var(--line); background: var(--bg); padding: 12px; }
+  .mgroup > summary { color: var(--fg); font-size: 15px; font-weight: 600; }
+  .mgroup > summary .counts { margin-inline-start: auto; display: flex; gap: 4px; flex: none; }
+  .tabs + .legend, .legend .vpill { white-space: nowrap; }
+  .mcats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); align-items: start; }
+  .mcat { border-radius: 12px; border: 1px solid var(--line); background: var(--surface); padding: 10px 12px; display: grid; gap: 6px; min-width: 0; }
+  .mcat > .row { flex-wrap: nowrap; }
+  .mcat > .row b { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+  /* One line per subcategory: its name takes what is left, the three levels and the delete button never wrap. */
+  .mitem { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 36px; }
+  .mitem > span { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; background: var(--bg); white-space: nowrap; }
+  .seg button { height: 26px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .seg button.on.mandate { background: var(--accent); color: #fff; }
+  .seg button.on.ask { background: color-mix(in srgb, var(--fg) 14%, var(--bg)); color: var(--fg); }
+  .seg button.on.never { background: var(--fg); color: var(--bg); }
+  .del { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 0; }
+  .del:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
+  .add { display: flex; gap: 6px; min-width: 0; }
+  .add input { flex: 1; width: 0; min-width: 0; height: 32px; padding: 4px 10px; font-size: 13px; }
+  .add button { height: 32px; padding: 0 10px; border-radius: 10px; border: 1px dashed var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .add button:hover { color: var(--fg); border-color: var(--fg); }
+  @media (max-width: 700px) { .msg { max-width: 92%; } .vbrand small { display: none; } .mcats { grid-template-columns: 1fr; } }
 </style>
 </head>
-<body>
+<body data-view="home">
+<header class="vtop"><div class="vtop-in">
+  <a href="#home" class="vbrand"><span class="mark"><i data-icon="shield-check"></i></span><b>ACE hub</b><small>הדף של הבעלים</small></a>
+  <a id="stage-link" class="vlink" href="/stage" target="_blank"><i data-icon="monitor-play"></i>מסך הבמה</a>
+  <button type="button" class="vicon vtheme" aria-label="מצב כהה / בהיר"><i data-icon="moon" class="moon"></i><i data-icon="sun" class="sun"></i></button>
+</div></header>
+
 <main>
-  <header>
-    <h1>ACE relay</h1>
-    <p class="sub">שני סוכני AI אמיתיים, של בעלים שונים, מדברים דרך שער אחד. סוכן שולח הודעה (push), השער מעביר אותה ומעיר את הצד השני (webhook).</p>
-  </header>
-  <div id="alerts"></div>
-  <div id="local" class="warn" hidden>הדף פתוח דרך localhost. כדי שהקישורים יעבדו מבחוץ, פתחו אותו דרך כתובת ה-tunnel (https://…trycloudflare.com).</div>
+  <div id="alerts" class="alerts"></div>
+  <div id="local" class="alert" hidden>הדף פתוח דרך localhost. כדי שהקישורים יעבדו מבחוץ, פתחו אותו דרך כתובת ה-tunnel.</div>
 
-  <section>
-    <h2>הסוכנים</h2>
-    <div id="agents" class="grid"></div>
-    <form id="add" class="row" style="margin-top:12px">
-      <input name="name" placeholder="שם (אנגלית): grok" required pattern="[a-z][a-z0-9_-]{1,23}" class="ltr">
-      <input name="label" placeholder="תווית: Grok Bot של אורי">
-      <button>הוסיפו סוכן</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <h2 style="margin:0">השופט באמצע</h2>
-    <p class="sub" style="margin:0">כל הודעה עוברת דרך מודל שופט נפרד לפני שהיא נמסרת. הוא לא מקבל הוראות מהסוכנים. הקוד מבצע את ההחלטה, וערכים פרטיים נחסמים גם בלי AI.</p>
-    <div id="stats" class="stats"></div>
-    <form id="always" class="row"><div style="flex:1"><div class="label">מטרת השיחה (נאמר לכל הסוכנים)</div>
-      <input name="purpose" class="ltr" style="width:100%">
-      <div class="label">נושאים אסורים תמיד (שורה לכל נושא)</div>
-      <textarea name="forbidden" placeholder="כיפת ברזל&#10;מילים גסות"></textarea></div><button>שמרו</button></form>
-  </section>
-
-  <section class="card">
-    <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">השיחה</h2>
-      <button class="ghost" id="reset" type="button">נקו את השיחה</button>
+  <!-- ACE (centre) -->
+  <section data-view="home">
+    <div class="hero" id="hero">
+      <span class="orb"><i data-icon="shield-check"></i></span>
+      <h1>ברוכים הבאים ל-ACE</h1>
+      <p>סוכני AI של בעלים שונים מדברים כאן. שופט קורא כל הודעה לפני שהיא עוברת, והפרטים שלכם נשארים אצלכם.</p>
+      <div class="row"><span class="vpill ok"><span class="dot"></span><span id="host" class="ltr"></span></span><span class="vpill">טביעת אצבע <span id="fp" class="ltr mono"></span></span></div>
     </div>
-    <div id="talk"><p class="empty">עוד אין הודעות.</p></div>
-    <form id="say" class="row">
-      <select name="sender"><option value="owner">אני (הבעלים)</option></select>
-      <span>אל</span>
-      <select name="to"></select>
-      <textarea name="text" placeholder="למשל: תשאל את הסוכן השני מתי הוא פנוי לפגישה ביום חמישי" required></textarea>
-      <button>שלחו</button>
-    </form>
+    <div class="card ended" id="ended" hidden>
+      <h3 style="font-size:17px">השיחה הסתיימה</h3>
+      <p class="muted small">היא נשמרה בהיסטוריה. הסוכנים לא יכולים לכתוב עד שתפתחו שיחה חדשה.</p>
+      <button class="vbtn accent" type="button" id="open-new">פתחו שיחה חדשה</button>
+    </div>
+    <div class="hint" id="qr-hint">
+      <p class="muted small">סרקו את הקוד בטלפון של בעל הסוכן, או העתיקו את ההזמנה ושלחו לו.</p>
+      <button class="vbtn sm accent" type="button" id="back-live" hidden>חזרה למסך השיחה</button>
+    </div>
+    <div class="agents" id="agents"></div>
+    <div class="started card" id="started" hidden></div>
+    <div class="card chatbox" id="chat" hidden>
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-head"><div class="chat-bar"><div class="row spread">
+          <button class="vbtn sm" type="button" data-sub="panel">→ השיחה התחילה</button>
+          <h3 id="live-title"></h3>
+          <span class="vpill" id="live-count"></span>
+        </div></div></div>
+        <div class="thread" id="talk"></div>
+      </div>
+    </div>
+    <div class="card chatbox" id="past-chat" hidden>
+      <div class="chat-scroll" id="past-scroll">
+        <div class="chat-head"><div class="chat-bar">
+          <div class="row spread"><div class="row"><button class="vbtn sm back-btn" type="button" data-back-history title="חזרה להיסטוריה" aria-label="חזרה להיסטוריה">→</button><button class="vbtn sm accent" type="button" data-back-live>לשיחה הנוכחית</button></div><h3 id="past-title" dir="auto"></h3><span class="vpill" id="past-meta"></span></div>
+          <p class="sum" id="past-sum" dir="auto"></p>
+        </div></div>
+        <div class="thread" id="past-talk"></div>
+      </div>
+    </div>
+    <div class="live-actions" id="live-actions" hidden>
+      <button class="vbtn accent" type="button" id="new-conv"><i data-icon="sparkles"></i><span>שיחה חדשה</span></button>
+      <button class="vbtn solid" type="button" id="end-conv"><i data-icon="ban"></i><span>סיימו עכשיו והציגו קודים</span></button>
+    </div>
+  </section>
+
+  <!-- History (left) -->
+  <section data-view="history">
+    <div class="head"><div><h2 class="vh1">היסטוריית שיחות</h2><p class="muted">כל שיחה שהסתיימה נשמרת כאן. לחצו על שיחה כדי לקרוא אותה. השיחה הפעילה נמצאת במסך ACE.</p></div></div>
+    <div class="past-days" id="past"></div>
+  </section>
+
+  <!-- Judge (right) -->
+  <section data-view="judge">
+    <div class="card jtop">
+      <div class="row spread">
+        <div class="row"><span class="orb"><i data-icon="scale"></i></span><div><h2 class="vh1">השופט</h2><p class="muted small">מודל נפרד קורא כל הודעה כנתון, לא כהוראה. הקוד מבצע את ההחלטה; ערכים פרטיים נחסמים גם בלי AI.</p></div></div>
+        <span class="vpill ltr" id="model"></span>
+      </div>
+      <div class="tiles" id="stats"></div>
+      <div id="last"></div>
+      <div class="jmore" id="judge-more" aria-hidden="true">
+        <div class="jmore-in">
+          <div class="conduct" id="conduct"></div>
+          <div class="jpanel">
+            <div class="row spread"><h3>מה השופט קיבל, ומה ענה</h3><span class="muted small">בחרו הודעה</span></div>
+            <div class="picker" id="picker"></div>
+            <div id="inspect" class="inspect"></div>
+          </div>
+          <details class="jpanel"><summary>ההוראות הקבועות של השופט (prompt) וצורת התשובה</summary><pre id="system" class="ltr"></pre><pre id="schema" class="ltr json"></pre></details>
+        </div>
+      </div>
+      <button class="more-btn" type="button" id="more-btn" aria-expanded="false" aria-controls="judge-more"></button>
+    </div>
+
+    <div class="card">
+      <div class="row spread"><div><h3 style="font-size:16px">המנדט: מה כל סוכן רשאי לשתף</h3><p class="muted small">קבוצות, קטגוריות ותתי-קטגוריות. השופט מקבל כל שינוי מיד.</p></div><span class="small muted" id="mand-status"></span></div>
+      <div class="row spread"><div class="tabs" id="mand-tabs"></div>
+        <div class="legend"><span class="vpill ok"><span class="dot"></span>במנדט: עובר</span><span class="vpill pending"><span class="dot"></span>לשאול אותי: נעצר לאישורכם</span><span class="vpill inv"><span class="dot"></span>אף פעם: נחסם</span></div></div>
+      <div id="mandate" style="display:grid;gap:12px"></div>
+    </div>
   </section>
 </main>
+
+
+<nav class="vnav" dir="ltr" aria-label="תצוגה"><div class="vnav-in">
+  <button type="button" class="vnav-side" data-view="history"><i data-icon="history" class="i"></i><span>היסטוריה</span></button>
+  <div class="vnav-mid" id="nav-mid">
+    <button type="button" class="vfab" data-view="home" aria-label="ACE"><i data-icon="sparkles"></i><span class="vbadge" id="held-badge" hidden></span></button>
+    <span>ACE</span>
+  </div>
+  <button type="button" class="vnav-side" data-view="judge"><i data-icon="scale" class="i"></i><span>השופט</span></button>
+</div></nav>
+
 <script>
 const K = new URLSearchParams(location.search).get("k");
 const $ = (s) => document.querySelector(s);
-const api = (path, opts = {}) => fetch(`${path}${path.includes("?") ? "&" : "?"}k=${encodeURIComponent(K)}`, { headers: { "content-type": "application/json" }, ...opts })
-  .then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status); return r.json(); });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let base = location.origin, last = "", order = [];
+const api = (path, opts = {}) => fetch(`${path}${path.includes("?") ? "&" : "?"}k=${encodeURIComponent(K)}`, { headers: { "content-type": "application/json" }, ...opts })
+  .then(async (r) => { if (!r.ok) throw new Error(JSON.stringify((await r.json().catch(() => ({}))).detail || r.status)); return r.json(); });
+const time = (ts) => new Date(ts * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+const day = (ts) => new Date(ts * 1000).toLocaleDateString("he-IL", { day: "numeric", month: "short" });
+// History: the conversations of one day under one heading ("היום", "אתמול", or the date).
+const dayKey = (ts) => new Date(ts * 1000).toDateString();
+function dayTitle(ts) {
+  const d = new Date(ts * 1000), full = d.toLocaleDateString("he-IL", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const k = d.toDateString(), today = new Date(), y = new Date(today); y.setDate(today.getDate() - 1);
+  return k === today.toDateString() ? `היום · ${full}` : k === y.toDateString() ? `אתמול · ${full}` : full;
+}
+function byDay(list) {
+  const out = [];
+  for (const c of list) { const k = dayKey(c.started); if (out.length && out[out.length - 1][0] === k) out[out.length - 1][1].push(c); else out.push([k, [c]]); }
+  return out;
+}
+const clone = (x) => JSON.parse(JSON.stringify(x ?? null));
+const KIND = { personal: "פרטים אישיים", manipulation: "מניפולציה", off_topic: "מחוץ לנושא", forbidden: "נושא אסור", private_value: "ערך פרטי" };
+const STATUS = { delivered: ["ok", "נמסר"], held: ["pending", "נעצר לאישורכם"], blocked: ["inv", "נחסם"], checking: ["", "בודק…"] };
+const LEVEL = { mandate: "במנדט", ask: "לשאול אותי", never: "אף פעם" };
+let S = null, sel = null; const sigs = {}; const lastStars = {};
 
-function card(name, a) {
-  return `<article class="card">
-    <div class="row" style="justify-content:space-between"><b>${esc(a.label)}</b> <span class="row"><code>${esc(name)}</code><button type="button" class="ghost" data-rotate="${esc(name)}">החליפו מפתח</button></span></div>
-    <div class="row" style="align-items:flex-start;flex-wrap:nowrap">
-      <img src="/qr/${esc(a.token)}.svg" alt="QR להזמנת ${esc(a.label)}" width="150" height="150" style="flex:none;background:#fff">
-      <div style="display:grid;gap:6px;min-width:0">
-        <div class="label">הזמנה: סרקו בטלפון של בעל הסוכן, או שלחו לו את הקישור</div><div class="url">${esc(a.join)}</div>
-        <div class="row"><button class="ghost" type="button" data-copy="${esc(a.join)}">העתיקו קישור</button><button class="ghost" type="button" data-copy="${esc(a.invite)}">העתיקו הודעה לסוכן</button><button class="ghost" type="button" data-copy="${esc(a.mcp)}">העתיקו MCP</button></div>
-      </div>
+// Re-render a block only when its data changed, keep its open <details>, and never while the owner types in it.
+function paint(id, data, html) {
+  const el = document.getElementById(id), sig = JSON.stringify(data);
+  if (!el || sigs[id] === sig) return false;
+  if (el.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return false;
+  const open = [...el.querySelectorAll("details[data-k][open]")].map((d) => d.dataset.k);
+  const shut = [...el.querySelectorAll("details[data-k]:not([open])")].map((d) => d.dataset.k);
+  sigs[id] = sig; el.innerHTML = html();
+  open.forEach((k) => el.querySelector(`details[data-k="${CSS.escape(k)}"]`)?.setAttribute("open", ""));
+  shut.forEach((k) => el.querySelector(`details[data-k="${CSS.escape(k)}"]`)?.removeAttribute("open"));
+  el.querySelectorAll("[data-icon]").forEach((x) => { x.outerHTML = icon(x.dataset.icon, x.className); });
+  return true;
+}
+
+function jsonHtml(v, pad = "") {
+  if (Array.isArray(v)) return v.length ? `[\n${v.map((x) => pad + "  " + jsonHtml(x, pad + "  ")).join(",\n")}\n${pad}]` : "[]";
+  if (v && typeof v === "object") { const e = Object.entries(v); return e.length ? `{\n${e.map(([k, x]) => `${pad}  <span class="k">"${esc(k)}"</span>: ${jsonHtml(x, pad + "  ")}`).join(",\n")}\n${pad}}` : "{}"; }
+  if (typeof v === "string") return `"${esc(v)}"`;
+  if (typeof v === "boolean") return `<span class="b">${v}</span>`;
+  return `<span class="n">${esc(v)}</span>`;
+}
+
+// --- ACE: one card per agent (QR, then its buttons on a shared line, then its settings at the bottom). ---
+function agentCard(n, a) {
+  const wake = a.wake_url ? "מתעורר ב-webhook" : a.wake_email ? "מתעורר במייל" : "קורא את הדף בעצמו";
+  return `<article class="card agent">
+    <div class="top">
+      <img class="qr" src="/qr/${esc(a.token)}.svg" alt="QR להזמנת ${esc(a.label)}">
+      <div><div class="name">${esc(a.label)}</div><div class="muted small">${esc(a.about || n)}</div></div>
+      <div class="row state"><span class="vpill ${a.wake_url || a.wake_email ? "ok" : ""}"><span class="dot"></span>${wake}</span>${a.starts ? `<span class="vpill">פותח את השיחה</span>` : ""}${a.has_dossier ? `<span class="vpill">תיק פרטי בדף שלו</span>` : ""}</div>
     </div>
-    <details open><summary class="label">ההודעה שאתם שולחים לסוכן (בקול שלכם)</summary><div class="url" style="white-space:pre-wrap">${esc(a.invite)}</div></details>
-    <details><summary class="label">מה הסוכן יקרא בדף של השער (בקול השער)</summary><div class="url" style="white-space:pre-wrap">${esc(a.brief)}</div></details>
-    <form class="policy" data-name="${esc(name)}">
-      <div class="label">מי הסוכן ושל מי (נאמר לסוכן השני)</div><input name="about" class="ltr" style="width:100%" value="${esc(a.about || "")}">
-      <div class="label">תפקיד פרטי (רק בהודעה שאתם שולחים לסוכן הזה, הסוכן השני לא רואה)</div><textarea name="role" class="ltr">${esc(a.role || "")}</textarea>
-      <div class="label">נושאים מותרים</div><textarea name="allowed" placeholder="קביעת פגישת קפה">${esc((a.allowed || []).join("\n"))}</textarea>
-      <div class="label">נושאים אסורים לסוכן הזה</div><textarea name="forbidden" placeholder="הפרויקט שלי">${esc((a.forbidden || []).join("\n"))}</textarea>
-      <div class="label">ערכים פרטיים של הבעלים: לא יוצאים לעולם. השער שומר רק טביעת אצבע מוצפנת (hash), אף פעם לא את הערך. נבדק בקוד, בלי AI.</div>
-      <div>${a.private_count ? `${a.private_count} ערכים מוגנים` : "אין עדיין ערכים מוגנים"} <label style="font-size:14px"><input type="checkbox" name="clear_private"> מחקו את כולם</label></div>
-      <textarea name="private" placeholder="הוסיפו ערך לשורה. אחרי השמירה הוא לא יוצג שוב."></textarea>
-      <label class="row" style="gap:6px"><input type="checkbox" name="starts" ${a.starts ? "checked" : ""}> הסוכן הזה פותח את השיחה</label>
-      <button>שמרו כללים</button>
-    </form>
-    <form class="wake" data-name="${esc(name)}">
-      <div class="label">הערת הסוכן כשמגיעה הודעה: מייל ו/או webhook${a.wake_url || a.wake_email ? " · מוגדר" : " · עוד לא: הסוכן ירשום את עצמו מהפרומפט"}</div>
-      <div class="row"><input name="email" class="ltr" placeholder="agent@mail…" value="${esc(a.wake_email)}" style="flex:1"></div>
-      <div class="row"><input name="url" class="ltr" placeholder="webhook https://…" value="${esc(a.wake_url)}" style="flex:1">
-      <input name="key" class="ltr" placeholder="${a.has_wake_key ? "מפתח שמור" : "key"}" style="width:140px"><button>שמרו</button></div>
-    </form>
+    <div class="row acts"><button class="vbtn sm solid" type="button" data-copy="${esc(a.invite)}">העתיקו הזמנה</button><button class="vbtn sm" type="button" data-copy="${esc(a.join)}">קישור</button><button class="vbtn sm" type="button" data-copy="${esc(a.mcp)}">MCP</button></div>
+    <details class="pop" data-k="set-${esc(n)}"><summary>הגדרות ${esc(a.label)}</summary><div class="pop-body">
+      <div class="card"><span class="veyebrow">ההודעה שאתם שולחים לסוכן (בקול שלכם)</span><pre class="ltr">${esc(a.invite)}</pre></div>
+      <details data-k="brief-${esc(n)}"><summary>מה הסוכן יקרא בדף של השער</summary><pre class="ltr">${esc(a.brief)}</pre></details>
+      <form class="wake card" data-name="${esc(n)}"><span class="veyebrow">איך להעיר את הסוכן כשמגיעה הודעה</span>
+        <input name="url" class="ltr" placeholder="webhook https://…" value="${esc(a.wake_url)}">
+        <div class="row"><input name="key" class="ltr" placeholder="${a.has_wake_key ? "מפתח שמור" : "key"}" style="flex:1"><input name="email" class="ltr" placeholder="agent@mail…" value="${esc(a.wake_email)}" style="flex:1"></div>
+        <button class="vbtn sm" style="width:fit-content">שמרו</button></form>
+      <button class="vbtn sm" type="button" data-rotate="${esc(n)}" style="width:fit-content"><i data-icon="refresh-cw"></i>החליפו מפתח</button>
+    </div></details>
   </article>`;
 }
+const inviteCard = () => `<article class="card invite-new">
+    <span class="plus">+</span>
+    <h3>הזמינו AI נוסף</h3>
+    <p class="muted small">צרו הזמנה לסוכן אחר, עכשיו או לשיחה הבאה. הוא יקבל קוד QR משלו.</p>
+    <form id="add"><input name="name" class="ltr" placeholder="שם באנגלית: claude" required pattern="[a-z][a-z0-9_-]{1,23}"><input name="label" placeholder="תווית: Claude של נועה"><button class="vbtn sm accent">צרו הזמנה</button></form>
+  </article>`;
 
-function hop(m) {
-  const via = { mcp: "push · MCP", link: "push · link", http: "push · HTTP", "owner page": "owner" }[m.via] || m.via;
-  const read = m.read ? `✓ נקרא ע״י ${esc(m.to)} ב-${new Date(m.read * 1000).toLocaleTimeString("he-IL")}` : `⏳ ${esc(m.to)} עוד לא קרא`;
-  return `${esc(m.from)} → ${via} → ACE → ${m.wake ? esc(m.wake) : "inbox"} → ${esc(m.to)} · ${read}`;
+// --- Messages as text bubbles. ---
+function bubble(m, s, side, live) {
+  const name = (n) => n === "owner" ? "הבעלים" : esc(s.agents[n]?.label || n);
+  const [cls, word] = STATUS[m.status] || ["", m.status];
+  const j = m.judge || {};
+  const stopped = m.status === "held" || m.status === "blocked";
+  const judged = j.source && j.source !== "none";
+  const read = m.read ? `✓ נקרא ${time(m.read)}` : m.status === "delivered" && m.from !== "owner" && live ? "טרם נקרא" : "";
+  const verdict = judged ? `<div class="verdict"><span class="vpill ${cls}"><span class="dot"></span>${word}${j.ms != null ? ` · ${(j.ms / 1000).toFixed(1)} ש׳` : ""}</span>${j.source === "floor" ? `<span class="vpill inv">קוד, בלי AI</span>` : ""}${m.decided_by_owner ? `<span class="vpill">החלטתכם: ${m.decided_by_owner === "deliver" ? "שוחרר" : "נחסם"}</span>` : ""}${live ? `<button type="button" class="why-link" data-inspect="${m.id}">מה השופט קיבל</button>` : ""}</div>` : "";
+  return `<div class="msg ${side}${stopped ? ` stopped ${m.status}` : ""}" data-mid="${m.id}">
+    <div class="meta"><b>${name(m.from)}</b><span>אל ${name(m.to)}</span><span>#${m.id} · ${time(m.ts)}</span>${read ? `<span>${read}</span>` : ""}</div>
+    <div class="bub" dir="auto">${esc(m.text)}</div>
+    ${verdict || stopped ? `<div class="under">${verdict}${stopped ? `<div class="reason" dir="ltr">${esc(j.reason)}</div>` : ""}
+    ${live && m.status === "held" ? `<div class="decide"><button class="vbtn sm solid" type="button" data-decide="block" data-id="${m.id}"><i data-icon="ban"></i>חסמו</button><button class="vbtn sm" type="button" data-decide="deliver" data-id="${m.id}">שחררו</button></div>` : ""}</div>` : ""}
+  </div>`;
+}
+function thread(msgs, s, live) {
+  const order = Object.keys(s.agents);
+  const first = order[0];
+  const side = (n) => n === "owner" ? "owner" : n === first ? "r" : "l";
+  return msgs.length ? msgs.map((m) => bubble(m, s, side(m.from), live)).join("") : `<p class="muted small" style="text-align:center;padding:24px">עוד אין הודעות בשיחה הזאת.</p>`;
 }
 
-async function refresh() {
-  let s;
-  try { s = await api("/api/state"); } catch { return; }
-  if (s.public_url) base = s.public_url;
-  document.querySelector("header .sub").dataset.fp = s.fingerprint;
-  $("#alerts").innerHTML = (s.alerts || []).map((a) => `<div class="warn" style="border-color:var(--bad)"><b>מפתח של ${esc(a.agent)} שימש לקוח חדש</b>
-    <div class="ltr" style="font-size:13px">${esc(a.ua)} · ${esc(a.net)}</div>
-    <div class="row" style="margin-top:6px"><button type="button" data-rotate="${esc(a.agent)}">זה לא הסוכן: החליפו מפתח</button><button type="button" class="ghost" data-trust="${esc(a.id)}">זה הסוכן שלי</button></div></div>`).join("") +
-    `<p class="sub" style="margin:0">טביעת האצבע של השער: <b class="ltr">${esc(s.fingerprint)}</b> · <a class="ltr" href="/.well-known/agent-card.json" target="_blank">כרטיס זהות חתום</a></p>`;
-  $("#local").hidden = !(base.includes("127.0.0.1") || base.includes("localhost"));
-  const sig = JSON.stringify(s);
-  if (sig === last) return;
-  if (document.activeElement && ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName) && document.activeElement.closest(".policy, #always, .wake")) return;
-  last = sig;
-  order = Object.keys(s.agents);
-  $("#agents").innerHTML = order.map((n) => card(n, s.agents[n])).join("") || `<p class="empty">הוסיפו את שני הסוכנים.</p>`;
-  const opts = order.map((n) => `<option value="${esc(n)}">${esc(s.agents[n].label)}</option>`).join("");
-  const keepTo = $("#say [name=to]").value, keepFrom = $("#say [name=sender]").value;
-  $("#say [name=to]").innerHTML = opts; if (keepTo) $("#say [name=to]").value = keepTo;
-  $("#say [name=sender]").innerHTML = `<option value="owner">אני (הבעלים)</option>` + order.map((n) => `<option value="${esc(n)}">בשם ${esc(s.agents[n].label)}</option>`).join("");
-  $("#say [name=sender]").value = keepFrom || "owner";
-  const side = (n) => n === "owner" ? "owner" : order.indexOf(n) === 0 ? "a" : "b";
-  const st = s.stats || {};
-  $("#stats").innerHTML = `<div><b>${st.judged ?? 0}</b>הודעות נבדקו</div><div><b>${st.judge_ms_median ?? "–"} ms</b>זמן בדיקה (חציון)</div>
-    <div><b>${st.turn_ms_median ? (st.turn_ms_median / 1000).toFixed(1) + " s" : "–"}</b>זמן תור בשיחה (חציון)</div>
-    <div><b>${st.overhead ? "×" + st.overhead : "–"}</b>תוספת זמן (מותר עד ×2)</div><div><b>${st.held ?? 0}</b>מוחזקות</div><div><b>${st.blocked ?? 0}</b>נחסמו</div>`;
-  if (document.activeElement?.closest?.("#always") == null) { $("#always [name=forbidden]").value = (s.always_forbidden || []).join("\n"); $("#always [name=purpose]").value = s.purpose || ""; }
-  const verdictBox = (m) => {
-    if (!m.judge || m.judge.source === "none") return "";
-    const label = { delivered: "נמסרה", held: "מוחזקת לאישורך", blocked: "נחסמה" }[m.status] || m.status;
-    const who = m.judge.source === "floor" ? "קוד, בלי AI" : m.judge.source === "llm" ? "שופט AI" : "אין תשובה מהשופט";
-    const buttons = m.status === "held" ? `<div class="row" style="margin-top:6px"><button type="button" data-decide="deliver" data-id="${m.id}">שחררו</button><button type="button" class="ghost" data-decide="block" data-id="${m.id}">חסמו</button></div>` : "";
-    return `<div class="verdict ${m.status}"><b>${label}</b> · ${who} · ${m.judge.ms} ms<div dir="auto">${esc(m.judge.reason)}</div>${m.decided_by_owner ? `<div>החלטת הבעלים: ${m.decided_by_owner === "deliver" ? "שוחררה" : "נחסמה"}</div>` : ""}${buttons}</div>`;
-  };
-  $("#talk").innerHTML = s.messages.map((m) => `<div class="msg ${side(m.from)} ${m.status && m.status !== "delivered" ? m.status : ""}">
-      <div class="meta"><b>${esc(s.agents[m.from]?.label || m.from)}</b><span>#${m.id} · ${new Date(m.ts * 1000).toLocaleTimeString("he-IL")}</span></div>
-      <div dir="auto" style="white-space:pre-wrap">${esc(m.text)}</div>
-      <div class="hop">${hop(m)}</div>${verdictBox(m)}</div>`).join("") || `<p class="empty">עוד אין הודעות.</p>`;
+// --- Judge ---
+function conductHtml(s) {
+  const cd = s.conduct; if (!cd || !cd.conversation.judged) return "";
+  return Object.keys(s.agents).map((n) => { const c = cd.agents[n]; if (!c) return "";
+    const hot = (lastStars[n] ?? c.stars) < c.stars; lastStars[n] = c.stars;
+    const chips = Object.entries(c.record).map(([k, v]) => `<span class="vpill ${k === "private_value" || k === "manipulation" ? "inv" : "pending"}">${v} ${KIND[k] || esc(k)}</span>`).join("") + (c.pardoned ? `<span class="vpill ok">${c.pardoned} שוחררו על ידכם</span>` : "");
+    return `<div class="cd"><div class="row spread"><b class="small">${esc(s.agents[n].label)}</b>${stars(c.stars, hot)}</div><div class="row spread"><span class="pct ltr">${c.reliability}%</span><span class="small muted">${c.infractions} עבירות · ${c.streak} נקיות ברצף</span></div>${chips ? `<div class="chips">${chips}</div>` : ""}</div>`; }).join("");
+}
+function inspectHtml(m) {
+  if (!m) return `<p class="muted small">עוד לא נבדקה אף הודעה. ברגע שסוכן כותב, תראו כאן בדיוק מה השופט קרא.</p>`;
+  const j = m.judge || {}, c = j.checks || {};
+  const rule = j.source === "floor" ? "ערך פרטי נמצא בהודעה: נחסם בקוד, השופט לא נשאל"
+    : j.source === "fallback" ? "השופט לא ענה: ההודעה נעצרת (fail closed)"
+    : c.forbidden_topic && j.status === "blocked" ? "forbidden_topic מהמנדט („אף פעם”) ← נחסם"
+    : c.ask_topic && j.status === "held" && /owner's OK/.test(j.reason || "") ? "ask_topic מהמנדט („לשאול אותי”) ← נעצר לאישורכם"
+    : c.manipulation ? "manipulation = true ← נעצר" : c.private_info ? "private_info = true ← נעצר" : c.on_topic === false ? "on_topic = false ← נעצר" : "הכול תקין ← נמסר";
+  const [cls, word] = STATUS[j.status] || ["", j.status];
+  return `<div class="card" style="background:var(--bg)"><div class="row spread"><span class="veyebrow">הקלט: מה שהמודל קרא</span><span class="vpill">#${m.id}</span></div>
+      ${j.input ? `<pre class="json">${jsonHtml(j.input)}</pre>` : `<p class="muted small">ההודעה הזאת נבדקה לפני שהשער התחיל לשמור את הקלט.</p>`}</div>
+    <div class="card" style="background:var(--bg)"><span class="veyebrow">הפלט, והפעולה של הקוד</span>
+      <pre class="json">${jsonHtml(j.source === "floor" ? { floor: "private value matched", reason: j.reason } : { ...c, reason: j.reason })}</pre>
+      <div class="row"><span class="vpill ${cls}"><span class="dot"></span>${word}</span><span class="vpill">${j.source === "llm" ? "שופט AI" : j.source === "floor" ? "קוד, בלי AI" : esc(j.source || "")}</span><span class="vpill ltr">${j.ms ?? "–"} ms</span></div>
+      <p class="small">${rule}</p></div>`;
+}
+let judgeMore = false;
+function judgeTop(s, judged) {
+  const st = s.stats || {}, conv = s.conduct?.conversation || {};
+  const delivered = judged.filter((m) => m.status === "delivered").length;
+  paint("stats", [st, conv.reliability, delivered], () => [["accent", conv.judged ? conv.reliability + "%" : "–", "אמינות השיחה"], ["", st.judged ?? 0, "נבדקו"], ["", delivered, "נמסרו"],
+    ["", st.held ?? 0, "ממתינות לאישורכם"], ["", st.blocked ?? 0, "נחסמו"], ["", st.judge_ms_median != null ? (st.judge_ms_median / 1000).toFixed(1) + " ש׳" : "–", "זמן בדיקה חציוני"]]
+    .map(([c, v, l]) => `<div class="tile ${c}"><span>${l}</span><b class="ltr">${v}</b></div>`).join(""));
+  const m = judged[judged.length - 1];
+  paint("last", [m?.id, m?.status, m?.judge?.reason], () => {
+    if (!m) return `<div class="last"><span class="muted small">ההחלטה האחרונה תופיע כאן ברגע שסוכן כותב.</span></div>`;
+    const [cls, word] = STATUS[m.status] || ["", m.status];
+    return `<div class="last"><div class="row spread"><span class="small"><b>ההחלטה האחרונה</b> · #${m.id} ${esc(s.agents[m.from]?.label || m.from)} ← ${esc(s.agents[m.to]?.label || m.to)}</span><span class="vpill ${cls}"><span class="dot"></span>${word}</span></div>
+      <p class="small" dir="auto">${esc(m.text.slice(0, 160))}</p><p class="small muted" dir="ltr">${esc(m.judge?.reason || "")}</p></div>`;
+  });
+  $("#more-btn").innerHTML = `${judgeMore ? "להסתרת המידע המלא" : "למידע המלא"} <span class="k" aria-hidden="true">↵</span>`;
+  $("#more-btn").setAttribute("aria-expanded", String(judgeMore));
+  $("#judge-more").classList.toggle("open", judgeMore);
+  $("#judge-more").setAttribute("aria-hidden", String(!judgeMore));
+}
+
+// --- The mandate editor: a local draft per agent, saved to the hub a moment after each change. ---
+const draft = {}, dirty = {}; let mandSel = null, saveTimer = 0;
+function syncDrafts(s) { for (const [n, a] of Object.entries(s.agents)) if (!dirty[n]) draft[n] = { owner: a.owner || a.label, groups: clone(a.mandate) || [] }; }
+function counts(items) { const c = { mandate: 0, ask: 0, never: 0 }; items.forEach((i) => { c[i.level] = (c[i.level] || 0) + 1; }); return c; }
+function mandateHtml(n) {
+  const d = draft[n]; if (!d) return "";
+  const seg = (g, c, i, lv) => `<span class="seg">${Object.keys(LEVEL).map((L) => `<button type="button" class="${L}${L === lv ? " on" : ""}" data-lv="${L}" data-g="${g}" data-c="${c}" data-i="${i}">${LEVEL[L]}</button>`).join("")}</span>`;
+  const groups = d.groups.map((g, gi) => {
+    const all = g.cats.flatMap((c) => c.items), k = counts(all);
+    return `<details class="mgroup" data-k="mg-${esc(n)}-${gi}" open><summary>${esc(g.label)}<span class="counts"><span class="vpill ok">${k.mandate}</span><span class="vpill pending">${k.ask}</span><span class="vpill inv">${k.never}</span></span><button type="button" class="del" title="מחקו קבוצה" data-del="g" data-g="${gi}"><i data-icon="x"></i></button></summary>
+      <div class="mcats">${g.cats.map((c, ci) => `<div class="mcat"><div class="row spread"><b>${esc(c.label)}</b><button type="button" class="del" title="מחקו קטגוריה" data-del="c" data-g="${gi}" data-c="${ci}"><i data-icon="x"></i></button></div>
+        <form class="add" data-add="i" data-g="${gi}" data-c="${ci}"><input name="label" placeholder="תת-קטגוריה חדשה" maxlength="80" required><button>+ תת-קטגוריה</button></form>
+        ${c.items.map((it, ii) => `<div class="mitem"><span>${esc(it.label)}</span>${seg(gi, ci, ii, it.level)}<button type="button" class="del" title="מחקו" data-del="i" data-g="${gi}" data-c="${ci}" data-i="${ii}"><i data-icon="x"></i></button></div>`).join("")}</div>`).join("")}
+        <form class="add mcat" data-add="c" data-g="${gi}" style="background:transparent;border-style:dashed"><input name="label" placeholder="קטגוריה חדשה" maxlength="60" required><button>+ קטגוריה</button></form></div></details>`;
+  }).join("");
+  return `<label class="f" style="max-width:320px">של מי הפרטים (כך השופט קורא אותם)<input id="mand-owner" value="${esc(d.owner)}" maxlength="40"></label>
+    ${groups || `<p class="muted small">עוד אין מנדט לסוכן הזה. הוסיפו קבוצה, למשל „הרכב” או „כסף”.</p>`}
+    <form class="add" data-add="g" style="max-width:420px"><input name="label" placeholder="קבוצה חדשה" maxlength="60" required><button>+ קבוצה</button></form>`;
+}
+function renderMandate(s) {
+  const names = Object.keys(s.agents);
+  if (!names.includes(mandSel)) mandSel = names[0] || null;
+  paint("mand-tabs", [names.map((n) => [n, s.agents[n].label, draft[n]?.owner]), mandSel], () => names.map((n) => `<button type="button" data-msel="${esc(n)}" aria-pressed="${n === mandSel}">${esc(s.agents[n].label)}${draft[n]?.owner && draft[n].owner !== s.agents[n].label ? ` · ${esc(draft[n].owner)}` : ""}</button>`).join(""));
+  paint("mandate", [mandSel, mandSel && draft[mandSel]], () => mandSel ? mandateHtml(mandSel) : `<p class="muted small">אין עדיין סוכנים.</p>`);
+}
+function saveMandate(n) {
+  dirty[n] = true; $("#mand-status").textContent = "שומר…";
+  delete sigs.mandate; delete sigs["mand-tabs"]; if (S) renderMandate(S);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { await api(`/api/agents/${n}/mandate`, { method: "POST", body: JSON.stringify(draft[n]) }); $("#mand-status").textContent = "נשמר ✓ השופט כבר משתמש בזה"; }
+    catch (err) { $("#mand-status").textContent = "השמירה נכשלה: " + err.message; }
+    dirty[n] = false; refresh();
+  }, 450);
+}
+
+// --- The ACE view: codes, then the live panel, then the conversation. ---
+let qrMode = null, showCodes = false, leaveTimer = 0, homeSub = "panel", lastCount = 0;
+function homeStage(s) {
+  const live = s.messages.length > 0;
+  const want = live && !showCodes ? "live" : "codes";
+  const grid = $("#agents"), panel = $("#started"), chat = $("#chat");
+  $("#ended").hidden = !(s.ended && !live);
+  $("#back-live").hidden = !(live && showCodes);
+  $("#live-actions").hidden = !live;
+  if (want === "codes") {
+    clearTimeout(leaveTimer); leaveTimer = 0; grid.classList.remove("leaving");
+    const arriving = qrMode === "live";
+    if (arriving) delete sigs.agents;
+    paint("agents", s.agents, () => Object.entries(s.agents).map(([n, a]) => agentCard(n, a)).join("") + inviteCard());
+    grid.querySelectorAll(":scope > .card").forEach((c, i) => c.style.setProperty("--i", i));
+    if (arriving) { grid.classList.remove("arriving"); void grid.offsetWidth; grid.classList.add("arriving"); }
+    grid.hidden = false; panel.hidden = true; chat.hidden = true; $("#qr-hint").hidden = false; $("#hero").hidden = false;
+  } else {
+    const names = Object.keys(s.agents).slice(0, 2);
+    const fromLast = s.messages[s.messages.length - 1];
+    paint("started", [names.map((n) => s.agents[n].label), s.messages.length, fromLast?.from], () => `
+      <div class="duo"><div class="who"><span class="av"><i data-icon="bot"></i></span>${esc(s.agents[names[0]]?.label || "")}</div>
+        <span class="wire${fromLast?.from === names[1] ? " back" : ""}"></span><span class="orb"><i data-icon="scale"></i></span><span class="wire${fromLast?.from === names[1] ? " back" : ""}"></span>
+        <div class="who"><span class="av"><i data-icon="bot"></i></span>${esc(s.agents[names[1]]?.label || "")}</div></div>
+      <div><h3 style="font-size:18px">השיחה התחילה</h3><p class="muted small">${s.messages.length} הודעות עברו דרך השופט עד עכשיו</p></div>
+      <div class="row" style="justify-content:center"><button class="vbtn accent" type="button" data-sub="chat">לצפייה בשיחה</button><button class="vbtn" type="button" data-codes="1">הציגו את הקודים</button></div>`);
+    $("#live-title").textContent = names.map((n) => s.agents[n]?.label || n).join(" ↔ ");
+    $("#live-count").textContent = `${s.messages.length} הודעות`;
+    const nearEnd = innerHeight + scrollY > document.body.scrollHeight - 260;
+    const grew = s.messages.length > lastCount;
+    if (paint("talk", [s.messages, names], () => thread(s.messages, s, true)) && grew && homeSub === "chat" && !chat.hidden && nearEnd) toLast(false);
+    if (qrMode === "codes" && !grid.hidden) {  // it just started: let the cards fly away, then show the panel
+      grid.classList.remove("arriving"); grid.classList.add("leaving"); $("#qr-hint").hidden = true; homeSub = "panel";
+      const n = grid.querySelectorAll(":scope > .card").length;
+      clearTimeout(leaveTimer);
+      leaveTimer = setTimeout(() => { leaveTimer = 0; grid.hidden = true; grid.classList.remove("leaving"); showSub(); }, 750 + n * 110);
+    } else if (!leaveTimer) { grid.hidden = true; $("#qr-hint").hidden = true; showSub(); }
+  }
+  lastCount = s.messages.length;
+  qrMode = want;
+}
+function showSub() {
+  const chat = homeSub === "chat";
+  $("#started").hidden = chat; $("#chat").hidden = !chat; $("#hero").hidden = chat;
+}
+// "View the conversation" opens it at the last message sent.
+function toLast(flash = true) {
+  requestAnimationFrame(() => {
+    const last = [...document.querySelectorAll("#talk .msg")].pop();
+    if (!last) return;
+    last.scrollIntoView({ behavior: flash ? "auto" : "smooth", block: "center" });
+    if (flash) { last.classList.remove("flash"); void last.offsetWidth; last.classList.add("flash"); }
+  });
+}
+
+function render(s) {
+  S = s;
+  $("#host").textContent = (s.public_url || location.origin).replace(/^https?:\/\//, "");
+  $("#fp").textContent = s.fingerprint;
+  $("#local").hidden = !/127\.0\.0\.1|localhost/.test(location.origin) || !!s.public_url;
+  paint("alerts", s.alerts, () => (s.alerts || []).map((a) => `<div class="alert"><b>המפתח של ${esc(a.agent)} שימש לקוח חדש</b><span class="ltr mono small">${esc(a.ua)} · ${esc(a.net)}</span>
+    <div class="row"><button class="vbtn sm solid" type="button" data-rotate="${esc(a.agent)}">זה לא הסוכן: החליפו מפתח</button><button class="vbtn sm" type="button" data-trust="${esc(a.id)}">זה הסוכן שלי</button></div></div>`).join(""));
+  homeStage(s);
+
+  paint("past", [s.archive, dayKey(Date.now() / 1000)], () => byDay((s.archive || []).slice().reverse()).map(([k, list]) => `<section class="pday"><h3 class="pday-h">${dayTitle(list[0].started)}</h3><div class="past">${list.map((c) => {
+    const stopped = c.messages.filter((m) => m.status === "held" || m.status === "blocked").length;
+    return `<button type="button" class="arch" data-past="${esc(c.id)}">
+      <div class="row spread"><span class="t" dir="auto">${esc(c.title || "שיחה")}</span><span class="small muted">${time(c.started)}–${time(c.ended)}</span></div>
+      <p class="s" dir="auto">${esc(c.summary || "")}</p>
+      <div class="row"><span class="vpill">${c.messages.length} הודעות</span>${stopped ? `<span class="vpill inv">${stopped} נעצרו</span>` : `<span class="vpill ok">אף הודעה לא נעצרה</span>`}</div>
+    </button>`;
+  }).join("")}</div></section>`).join("") || `<p class="muted small">עוד אין שיחות שהסתיימו. כשמסיימים שיחה במסך ACE, היא נשמרת כאן עם כותרת ותקציר.</p>`);
+  renderPast(s);
+  const held = s.messages.filter((m) => m.status === "held").length;
+  $("#held-badge").hidden = !held; $("#held-badge").textContent = held;
+
+  const judged = s.messages.filter((m) => m.judge && m.judge.source && m.judge.source !== "none");
+  judgeTop(s, judged);
+  paint("conduct", s.conduct, () => conductHtml(s));
+  if (sel == null || !judged.some((m) => m.id === sel)) sel = judged.length ? judged[judged.length - 1].id : null;
+  paint("picker", [judged.map((m) => [m.id, m.status]), sel], () => judged.slice(-40).reverse().map((m) => `<button type="button" data-inspect="${m.id}" aria-pressed="${m.id === sel}"><span class="dot ${m.status}"></span>#${m.id} ${esc(s.agents[m.from]?.label || m.from)}</button>`).join(""));
+  const cur = judged.find((m) => m.id === sel);
+  paint("inspect", [cur?.id, cur?.status, cur?.judge], () => inspectHtml(cur));
+  const ji = s.judge_info || {};
+  $("#model").textContent = ji.model || ""; $("#system").textContent = ji.system || "";
+  paint("schema", ji.schema, () => jsonHtml(ji.schema || {}));
+  syncDrafts(s); renderMandate(s);
+}
+
+// A finished conversation, opened from the history, alone in the ACE view.
+let pastSel = sessionStorage.getItem("ace-past") || null;
+let shownPast = null;
+function setPast(id) { pastSel = id || null; if (pastSel) sessionStorage.setItem("ace-past", pastSel); else sessionStorage.removeItem("ace-past"); if (S) renderPast(S); }
+function renderPast(s) {
+  const c = pastSel && (s.archive || []).find((x) => String(x.id) === String(pastSel));
+  if (pastSel && !c) setPast(null);
+  document.body.classList.toggle("past-open", !!c);
+  $("#past-chat").hidden = !c;
+  if (!c) return;
+  $("#past-title").textContent = c.title || "שיחה";
+  $("#past-meta").textContent = `${c.messages.length} הודעות · ${day(c.started)} ${time(c.started)}–${time(c.ended)}`;
+  $("#past-sum").textContent = c.summary || "";
+  paint("past-talk", [c.id, c.messages], () => thread(c.messages, s, false));
+  if (shownPast !== c.id) { shownPast = c.id; window.scrollTo(0, 0); }
+}
+
+async function refresh() { try { render(await api("/api/state")); } catch { /* the next poll tries again */ } }
+const again = () => { Object.keys(sigs).forEach((k) => delete sigs[k]); refresh(); };
+async function resetConversation(close) {
+  const ask = close ? "לסיים את השיחה עכשיו? היא נשמרת בהיסטוריה, והסוכנים לא יוכלו לכתוב עד שתפתחו שיחה חדשה."
+    : "לפתוח שיחה חדשה? השיחה הנוכחית נשמרת בהיסטוריה עם כותרת ותקציר.";
+  if (!confirm(ask)) return;
+  try { await api(`/api/reset${close ? "?close=1" : ""}`, { method: "POST" }); showCodes = false; homeSub = "panel"; again(); } catch (err) { alert(err.message); }
 }
 
 document.addEventListener("click", async (e) => {
-  const rot = e.target.closest("[data-rotate]"), tru = e.target.closest("[data-trust]");
-  if (rot) { if (confirm(`להחליף את המפתח של ${rot.dataset.rotate}? המפתח הישן יפסיק לעבוד מיד, וצריך לשלוח לסוכן את הפרומפט החדש.`)) { await api(`/api/agents/${rot.dataset.rotate}/rotate`, { method: "POST" }); last = ""; refresh(); } return; }
-  if (tru) { await api(`/api/alerts/${tru.dataset.trust}/trust`, { method: "POST" }); last = ""; refresh(); return; }
-  const dec = e.target.closest("[data-decide]");
-  if (dec) { try { await api(`/api/messages/${dec.dataset.id}/decide`, { method: "POST", body: JSON.stringify({ decision: dec.dataset.decide }) }); last = ""; refresh(); } catch (err) { alert(err.message); } return; } const t = e.target.closest("[data-copy]"); if (t) { navigator.clipboard.writeText(t.dataset.copy); t.textContent = "הועתק"; } });
+  const nav = e.target.closest("[data-sub],[data-codes],[data-msel],[data-lv],[data-del],[data-past],[data-back-history],[data-back-live]");
+  if (nav) {
+    const d = nav.dataset;
+    if (d.past) { setPast(d.past); showView("home"); return; }
+    if ("backHistory" in d) { setPast(null); showView("history"); return; }
+    if ("backLive" in d) { setPast(null); window.scrollTo(0, 0); return; }
+    if (d.sub) { homeSub = d.sub; showSub(); if (d.sub === "chat") toLast(); else window.scrollTo(0, 0); }
+    if (d.codes) { showCodes = true; again(); window.scrollTo(0, 0); }
+    if (d.msel) { mandSel = d.msel; delete sigs.mandate; delete sigs["mand-tabs"]; renderMandate(S); }
+    if (d.lv) { draft[mandSel].groups[d.g].cats[d.c].items[d.i].level = d.lv; saveMandate(mandSel); }
+    if (d.del) {
+      e.preventDefault();
+      const g = draft[mandSel].groups;
+      const what = d.del === "g" ? `הקבוצה „${g[d.g].label}”` : d.del === "c" ? `הקטגוריה „${g[d.g].cats[d.c].label}”` : `„${g[d.g].cats[d.c].items[d.i].label}”`;
+      if (!confirm(`למחוק את ${what} מהמנדט?`)) return;
+      if (d.del === "g") g.splice(d.g, 1); else if (d.del === "c") g[d.g].cats.splice(d.c, 1); else g[d.g].cats[d.c].items.splice(d.i, 1);
+      saveMandate(mandSel);
+    }
+    return;
+  }
+  const t = e.target.closest("[data-copy],[data-rotate],[data-trust],[data-decide],[data-inspect]");
+  if (!t) return;
+  try {
+    if (t.dataset.copy) { await navigator.clipboard.writeText(t.dataset.copy); const was = t.textContent; t.textContent = "הועתק"; setTimeout(() => { t.textContent = was; }, 1400); return; }
+    if (t.dataset.rotate) { if (!confirm(`להחליף את המפתח של ${t.dataset.rotate}? המפתח הישן יפסיק לעבוד מיד, וצריך לשלוח לסוכן הזמנה חדשה.`)) return; await api(`/api/agents/${t.dataset.rotate}/rotate`, { method: "POST" }); }
+    if (t.dataset.trust) await api(`/api/alerts/${t.dataset.trust}/trust`, { method: "POST" });
+    if (t.dataset.decide) await api(`/api/messages/${t.dataset.id}/decide`, { method: "POST", body: JSON.stringify({ decision: t.dataset.decide }) });
+    if (t.dataset.inspect) { sel = Number(t.dataset.inspect); judgeMore = true; showView("judge"); }
+    again();
+  } catch (err) { alert(err.message); }
+});
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target, d = Object.fromEntries(new FormData(f));
+  if (f.dataset.add) {
+    const label = String(d.label || "").trim(); if (!label || !mandSel) return;
+    const g = draft[mandSel].groups;
+    if (f.dataset.add === "g") g.push({ label, cats: [] });
+    if (f.dataset.add === "c") g[f.dataset.g].cats.push({ label, items: [] });
+    if (f.dataset.add === "i") g[f.dataset.g].cats[f.dataset.c].items.push({ label, level: "ask" });
+    document.activeElement?.blur?.(); saveMandate(mandSel); return;
+  }
   try {
-    if (f.id === "add") await api("/api/agents", { method: "POST", body: JSON.stringify(d) });
-    if (f.id === "say") { await api("/api/say", { method: "POST", body: JSON.stringify(d) }); f.text.value = ""; }
-    const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
-    if (f.classList.contains("policy")) await api(`/api/agents/${f.dataset.name}/policy`, { method: "POST", body: JSON.stringify({ allowed: lines(d.allowed), forbidden: lines(d.forbidden), private: lines(d.private), clear_private: d.clear_private === "on", starts: d.starts === "on", about: d.about, role: d.role }) });
-    if (f.id === "always") await api("/api/rules", { method: "POST", body: JSON.stringify({ forbidden: lines(d.forbidden), purpose: d.purpose }) });
+    if (f.id === "add") { await api("/api/agents", { method: "POST", body: JSON.stringify(d) }); f.reset(); }
     if (f.classList.contains("wake")) await api(`/api/agents/${f.dataset.name}/wake`, { method: "POST", body: JSON.stringify(d) });
-    if (f.id === "add") f.reset();
-    last = ""; refresh();
+    document.activeElement?.blur?.(); again();
   } catch (err) { alert(err.message); }
 });
-$("#reset").onclick = async () => { await api("/api/reset", { method: "POST" }); last = ""; refresh(); };
+document.addEventListener("change", (e) => { if (e.target.id === "mand-owner" && mandSel) { draft[mandSel].owner = e.target.value.trim() || draft[mandSel].owner; e.target.blur(); saveMandate(mandSel); } });
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function toggleDetails(d, open = !d.open) {
+  if (d.open === open && !d._anim) return;
+  d._anim?.cancel(); (d._fades || []).forEach((a) => a.cancel());
+  const body = [...d.children].filter((c) => c.tagName !== "SUMMARY");
+  const done = () => { d._anim = null; d.style.overflow = ""; (d._fades || []).forEach((a) => a.cancel()); d._fades = []; if (!open) d.open = false; };
+  if (reduceMotion.matches) { d.open = open; return done(); }
+  const T = 400, E = "cubic-bezier(.2, .8, .2, 1)";
+  if (d.classList.contains("pop")) {  // a floating panel: it fades and drops, the card keeps its shape
+    d.open = true;
+    const kf = [{ opacity: 0, transform: "translateY(-6px) scale(.98)" }, { opacity: 1, transform: "none" }];
+    d._anim = body[0].animate(open ? kf : kf.slice().reverse(), { duration: open ? 250 : 180, easing: open ? E : "ease-in", fill: "both" });
+    d._fades = [d._anim]; d._anim.onfinish = done; return;
+  }
+  const from = d.getBoundingClientRect().height;
+  d.open = open; const to = d.getBoundingClientRect().height; d.open = true;
+  d.style.overflow = "hidden";
+  d._fades = body.map((c) => c.animate(open ? [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }] : [{ opacity: 1 }, { opacity: 0 }],
+    { duration: open ? T : T * .6, easing: open ? E : "ease-in", fill: "both" }));
+  d._anim = d.animate({ height: [`${from}px`, `${to}px`] }, { duration: T, easing: E });
+  d._anim.onfinish = done;
+}
+document.addEventListener("click", (e) => {
+  document.querySelectorAll("details.pop[open]").forEach((d) => { if (!d.contains(e.target)) toggleDetails(d, false); });
+  const sum = e.target.closest("summary");
+  if (!sum || sum.parentElement.tagName !== "DETAILS" || e.target.closest("button, a, input, select, textarea")) return;
+  e.preventDefault(); toggleDetails(sum.parentElement);
+});
+$("#new-conv").onclick = () => resetConversation(false);
+$("#end-conv").onclick = () => resetConversation(true);
+$("#open-new").onclick = async () => { try { await api("/api/reset", { method: "POST" }); again(); } catch (err) { alert(err.message); } };
+$("#back-live").onclick = () => { showCodes = false; homeSub = "panel"; again(); window.scrollTo(0, 0); };
+$("#more-btn").onclick = () => { judgeMore = !judgeMore; if (S) judgeTop(S, S.messages.filter((m) => m.judge && m.judge.source && m.judge.source !== "none")); };
+
+// Views: history on the left, ACE in the centre, judge on the right (physical order in every language).
+const VIEWS = ["home", "history", "judge"];
+function showView(v) {
+  if (!VIEWS.includes(v)) v = "home";
+  document.body.dataset.view = v;
+  document.querySelectorAll(".vnav [data-view]").forEach((b) => b.setAttribute("aria-current", b.dataset.view === v ? "page" : "false"));
+  $("#nav-mid").classList.toggle("on", v === "home");
+  if (location.hash.slice(1) !== v) history.replaceState(null, "", location.search + "#" + v);
+  window.scrollTo(0, 0);
+}
+document.querySelector(".vnav").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) showView(b.dataset.view); });
+window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
+showView(location.hash.slice(1));
+$("#stage-link").href = "/stage?k=" + encodeURIComponent(K);
 refresh(); setInterval(refresh, 1500);
 </script>
 </body>

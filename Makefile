@@ -13,3 +13,6 @@ run:
 # A public https address for the hub (cloud agents cannot reach localhost).
 tunnel:
 	cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8010
+
+gemini:  # the Gemini agent (separate program): make gemini LINK=https://…/l/TOKEN
+	uv run python -m ace_hub.gemini_agent --link "$(LINK)"

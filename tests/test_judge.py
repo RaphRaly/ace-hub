@@ -111,3 +111,26 @@ def test_the_hub_never_keeps_a_private_value_in_clear(relay):
     assert "Dana Levi" not in saved and "dana" not in saved.lower()
     assert client.get(f"/api/state?k={k}").json()["agents"]["grok"]["private_count"] == 1
     assert "Dana" not in json.dumps(client.get(f"/api/state?k={k}").json())
+
+
+def test_the_verdict_keeps_the_exact_input_the_judge_received(relay, monkeypatch):
+    module, client, k = relay
+    msg, seen = say(module, client, k, "Thursday 16:00 for coffee?", verdict(), monkeypatch)
+    got = msg["judge"]["input"]
+    model_read = {k: v for k, v in got.items() if k != "PRIVATE_VALUES_CHECKED"}  # the hub adds that count for the owner
+    assert model_read == __import__("json").loads(seen["user"])  # what the owner sees is what the model got
+    assert got["ALLOWED"] == ["a coffee meeting"] and "Iron Dome" in got["FORBIDDEN"] and got["MESSAGE"] == "Thursday 16:00 for coffee?"
+
+
+def test_the_kept_input_never_holds_a_private_value_or_its_fingerprint(relay, monkeypatch):
+    module, client, k = relay
+    msg, _ = say(module, client, k, "My owner is dana levi", verdict(), monkeypatch, sender="grok", to="instinct")
+    kept = __import__("json").dumps(msg["judge"]["input"])
+    assert msg["judge"]["source"] == "floor" and msg["judge"]["input"]["PRIVATE_VALUES_CHECKED"] == 1
+    assert module.state["agents"]["grok"]["private_prints"][0]["h"] not in kept and "salt" not in kept.lower()
+
+
+def test_the_owner_page_gets_the_judge_prompt_and_model(relay):
+    module, client, k = relay
+    info = client.get(f"/api/state?k={k}").json()["judge_info"]
+    assert "untrusted" in info["system"] and info["schema"]["required"] and info["model"]

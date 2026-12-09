@@ -14,6 +14,7 @@ MCP_HEADERS = {"accept": "application/json, text/event-stream", "content-type": 
 def relay(tmp_path, monkeypatch):
     monkeypatch.setenv("ACE_RELAY_STATE", str(tmp_path / "state.json"))
     monkeypatch.setenv("ACE_RELAY_MAILBOX", "0")
+    monkeypatch.setenv("ACE_SUMMARY", "0")  # never call the real model from the tests
     monkeypatch.setenv("ACE_RELAY_JUDGE", "0")  # transport tests; the judge has its own below
     from ace_hub import relay as module
     module = importlib.reload(module)
@@ -306,3 +307,14 @@ def test_a_message_the_floor_blocked_is_never_revealed(relay):
     r = client.get(f"/l/{token(module, 'grok')}/reveal", params={"id": msg["id"]})
     assert r.status_code == 403 and "Dana Levi" not in r.text
     assert "cannot be shown" in client.get(f"/l/{token(module, 'grok')}").text
+
+
+def test_clearing_the_conversation_archives_it_for_the_history(relay):
+    module, client, k, _ = relay
+    client.get(f"/l/{token(module, 'grok')}/send", params={"to": "instinct", "text": "hello"})
+    wait_for(lambda: module.state["messages"][-1]["status"] != "checking")
+    client.post(f"/api/reset?k={k}")
+    s = client.get(f"/api/state?k={k}").json()
+    assert s["messages"] == [] and len(s["archive"]) == 1
+    old = s["archive"][0]
+    assert old["messages"][0]["text"] == "hello" and old["ended"] >= old["started"]
