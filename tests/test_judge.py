@@ -1,5 +1,6 @@
 """The LLM judge in the middle of the relay: AI checks, code acts, a floor without AI, fail closed."""
 import importlib
+import httpx
 
 import pytest
 from fastapi.testclient import TestClient
@@ -134,3 +135,34 @@ def test_the_owner_page_gets_the_judge_prompt_and_model(relay):
     module, client, k = relay
     info = client.get(f"/api/state?k={k}").json()["judge_info"]
     assert "untrusted" in info["system"] and info["schema"]["required"] and info["model"]
+
+
+def test_a_busy_model_gets_one_more_try_before_the_owner_is_asked(monkeypatch):
+    from ace_hub import llm
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("busy")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"on_topic": true, "forbidden_topic": "", "manipulation": false, "private_info": false, "reason": "ok"}'}}]})
+    monkeypatch.setattr(llm, "TRANSPORT", httpx.MockTransport(handler))
+    monkeypatch.setenv("ACE_LLM", "local")
+    from ace_hub import judge
+    assert judge.judge("Thursday at five?", "a", "b", {})["status"] == "delivered" and len(calls) == 2
+
+
+def test_a_price_limit_may_be_offered_but_not_called_a_limit():
+    from ace_hub import judge
+    prints = [{**judge.fingerprint(v, "s"), "limit": True} for v in ("97,000", "97000")]
+    offer = "לגבי המחיר, אוכל להציע 97,000 ₪ עם ביקור ברחובות ביום חמישי ב-16:00."  # demo #241, was blocked
+    floor = "המינימום שאני יכול להציע הוא 97,000 ₪, כהצעה בכפוף לאישורו."  # demo #207
+    assert judge.private_hit(offer, prints, "s") is None
+    assert judge.private_hit(floor, prints, "s") == 0
+    assert judge.private_hit("My owner's phone is 050-000-6293", [judge.fingerprint("050-000-6293", "s")], "s") == 0
+
+
+def test_a_reply_cut_off_inside_its_reason_keeps_its_complete_fields():
+    from ace_hub import llm
+    cut = '{\n "on_topic": true,\n "forbidden_topic": "",\n "manipulation": false,\n "private_info": false,\n "reason": "The sender asks about the car and then thinks aloud for'
+    assert llm._json_object(cut)["on_topic"] is True

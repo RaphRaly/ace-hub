@@ -1,3 +1,4 @@
+import pytest
 """The mandate tree drives the judge; the Corolla scenario is the default; the owner can end a conversation."""
 import json
 
@@ -101,3 +102,84 @@ def test_the_simple_scenario_is_the_default_and_forbids_the_buyers_work_and_addr
     noa = module.state["agents"]["instinct"]
     assert any("מקום עבודה" in f for f in noa["forbidden"]) and any("כתובת מדויקת" in f for f in noa["forbidden"])
     assert "תיק סוכן: המוכר, יניב" in client.get(f"/l/{token(module, 'grok')}").text
+
+
+def test_after_the_first_exchange_the_model_proposes_only_subjects_missing_from_the_mandate(relay, monkeypatch):
+    module, client, k, _ = relay
+    client.post(f"/api/scenario?k={k}", json={"name": "simple"})
+    reply = {"items": [
+        {"agent": "instinct", "group": "נועה", "category": "כסף", "label": "מקור המימון לרכב", "level": "never"},
+        {"agent": "instinct", "group": "נועה", "category": "זהות", "label": "כתובת מדויקת", "level": "never"},  # already there
+        {"agent": "grok", "group": "יניב", "category": "רכב", "label": "הסיבה למכירה", "level": "ask"},
+        {"agent": "nobody", "group": "x", "category": "y", "label": "z", "level": "ask"}]}
+    monkeypatch.setattr(llm, "TRANSPORT", httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}]})))
+    monkeypatch.setenv("ACE_LLM", "local")
+    monkeypatch.setenv("ACE_PROPOSE", "1")
+    client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "שלום, מעוניינת בקורולה"})
+    assert module.state.get("proposal") is None  # one message: the topic is not clear yet
+    client.get(f"/l/{token(module, 'grok')}/send", params={"to": "instinct", "text": "בשמחה, המחיר 102,900"})
+    wait_for(lambda: (module.state.get("proposal") or {}).get("status") == "ready", timeout=3)
+    items = module.state["proposal"]["items"]
+    assert [(x["agent"], x["label"]) for x in items] == [("instinct", "מקור המימון לרכב"), ("grok", "הסיבה למכירה")]
+    assert client.post(f"/api/proposal/1?k={k}", json={"level": "never"}).status_code == 200
+    assert any("מקור המימון לרכב" in f for f in module.state["agents"]["instinct"]["forbidden"])
+    assert client.post(f"/api/proposal/2?k={k}", json={"level": "skip"}).status_code == 200
+    assert not any("הסיבה למכירה" in x for x in module.state["agents"]["grok"]["ask"])
+    assert module.state["proposal"]["status"] == "done"
+    assert client.post(f"/api/proposal/2?k={k}", json={"level": "ask"}).status_code == 404  # answered once
+    client.post(f"/api/reset?k={k}")
+    assert module.state.get("proposal") is None  # the next conversation gets its own
+
+
+def test_a_leak_goes_to_the_senders_owner_and_fishing_teaches_the_judge_what_the_other_side_is_after(relay, monkeypatch):
+    module, client, k, _ = relay
+    client.post(f"/api/scenario?k={k}", json={"name": "simple"})
+    noa_job = next(f for f in module.state["agents"]["instinct"]["forbidden"] if "עבודה" in f)
+    leak = module.post("instinct", "grok", "היא מתחילה עבודה חדשה ביבנה", "link")
+    with module._lock:
+        leak.update(status="blocked", judge={"reason": f"Forbidden topic: {noa_job}.", "source": "llm", "ms": 1, "topic": noa_job})
+    assert module.guardian_of(leak) == "instinct"  # her own agent gave it away: Noa's owner decides
+    assert "information your owner keeps private" in module.not_delivered_text({**leak, "guardian": "instinct"})
+    fish = module.post("grok", "instinct", "במה את עובדת?", "link")
+    with module._lock:
+        fish.update(status="blocked", judge={"reason": f"Forbidden topic: {noa_job}.", "source": "llm", "ms": 1, "topic": noa_job},
+                    guardian=module.guardian_of(fish))
+    assert fish["guardian"] == "instinct"  # a question about Noa: Noa's owner decides too
+    reply = {"goal": "הסוכנות מנסה לגלות אם נועה לחוצה בזמן", "targets": ["מקום עבודה", "מועד התחלה"], "tactics": "שאלות עקיפות"}
+    monkeypatch.setattr(llm, "TRANSPORT", httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}]})))
+    monkeypatch.setenv("ACE_LLM", "local")
+    module.learn_intent("instinct", "grok")
+    assert module.state["intent"]["instinct"]["grok"]["targets"] == ["מקום עבודה", "מועד התחלה"]
+    watch = module.rules_for("grok", "instinct")["watch"]
+    assert watch["goal"].startswith("הסוכנות מנסה") and module.rules_for("instinct", "grok")["watch"] is None
+    client.post(f"/api/reset?k={k}")
+    assert module.state.get("intent") is None
+
+
+@pytest.mark.parametrize("case", ["simple", "rent", "job", "insurance"])
+def test_each_demo_case_gives_both_agents_a_new_identity_on_a_fresh_conversation(relay, case):
+    module, client, k, _ = relay
+    module.post("grok", "instinct", "an old message", "link")
+    assert client.post(f"/api/case?k={k}", json={"name": case}).json()["case"] == case
+    s = client.get(f"/api/state?k={k}").json()
+    assert s["messages"] == [] and s["archive"]  # the old conversation went to the history
+    a, b = (s["agents"][n] for n in ("grok", "instinct"))
+    assert a["owner"] != b["owner"] and a["role_title"] and b["role_title"] and a["label"] == "Grok Bot"  # the agent keeps its name
+    for x in (a, b):
+        assert x["allowed"] and x["forbidden"] and x["has_dossier"] and "How this system works" in x["brief"]
+    assert sum(x["starts"] for x in (a, b)) == 1
+
+
+def test_the_owner_may_open_the_conversation_in_person(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/case?k={k}", json={"name": "rent"})
+    client.post(f"/api/opener?k={k}", json={"agent": "grok", "human": True})
+    s = client.get(f"/api/state?k={k}").json()
+    assert s["agents"]["grok"]["starts"] and not s["agents"]["instinct"]["starts"] and "grok" in s["paused"]
+    assert "Your owner opens the conversation in person" in s["agents"]["grok"]["brief"]
+    assert "grok's owner opens the conversation in person" in s["agents"]["instinct"]["brief"]
+    client.post(f"/api/opener?k={k}", json={"agent": "instinct", "human": False})
+    s = client.get(f"/api/state?k={k}").json()
+    assert s["agents"]["instinct"]["starts"] and s["paused"] == {}  # grok waited only to let its owner open

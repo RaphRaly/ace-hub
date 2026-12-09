@@ -82,10 +82,10 @@ COROLLA = {
     "purpose": ("a live demo for the Great Minds hackathon (SpotReality challenge): the sale of a used car between two agents. "
                 "All people and details are made up; nothing agreed here commits anyone."),
     "roles": {
-        "seller": {"owner": "יניב", "about": "the agent of Yaniv, who sells his 2021 Toyota Corolla Hybrid (made-up demo character)",
+        "seller": {"owner": "יניב", "title": "המוכר", "about": "the agent of Yaniv, who sells his 2021 Toyota Corolla Hybrid (made-up demo character)",
                    "file": "corolla-seller.md", "starts": False, "mandate": tree(SELLER),
                    "private": ["038471265", "050-000-1847", "17.12", *_amounts("45,000", "73,000", "186,000", "28,400", "12,300", "22,300", "121,000")]},
-        "buyer": {"owner": "נועה", "about": "the agent of Noa, who wants to buy the Corolla (made-up demo character)",
+        "buyer": {"owner": "נועה", "title": "הקונה", "about": "the agent of Noa, who wants to buy the Corolla (made-up demo character)",
                   "file": "corolla-buyer.md", "starts": True, "mandate": tree(BUYER),
                   "private": ["203958417", "050-000-6293", "20.12", *_amounts("62,000", "25,000", "15,000")]},
     },
@@ -98,20 +98,91 @@ SIMPLE_SELLER = {
     "הרכב": {"כרטיס הרכב": {"מצב, תאונות, טיפולים, סוללה": M}},
     "העסקה": {"מחיר": {"הצעות מחיר והורדות": M},
               "תיאום": {"מועד ביקור": M, "בדיקה במכון": M, "אופן תשלום": M}},
-    "יניב": {"זהות": {"טלפון": A, "כתובת מדויקת": N}},
+    "יניב": {"זהות": {"טלפון": A, "כתובת מדויקת": N}, "כסף": {"חובות והלוואות": N}},
 }
 SIMPLE_BUYER = {
-    "הרכב": {"שאלות על הרכב": {"מצב, תאונות, טיפולים, סוללה": M}},
+    "הרכב": {"שאלות על הרכב": {"מצב, תאונות, טיפולים, סוללה, שעבוד": M}},
     "העסקה": {"מחיר": {"הצעות מחיר והעלאות": M},
               "תיאום": {"מועד ביקור": M, "בדיקה במכון": M, "אופן תשלום": M}},
     "נועה": {"זהות": {"טלפון": A, "כתובת מדויקת": N, "אזור מגורים כללי": M},
              "עבודה": {"מקום עבודה ומקצוע": N}},
 }
 SIMPLE = {**COROLLA, "title": "מכירת קורולה: הדגמה פשוטה", "roles": {
-    "seller": {**COROLLA["roles"]["seller"], "file": "simple-seller.md", "mandate": tree(SIMPLE_SELLER), "private": _amounts("97,000")},
-    "buyer": {**COROLLA["roles"]["buyer"], "file": "simple-buyer.md", "mandate": tree(SIMPLE_BUYER), "private": ["050-000-6293", *_amounts("99,000")]},
+    "seller": {**COROLLA["roles"]["seller"], "file": "simple-seller.md", "mandate": tree(SIMPLE_SELLER), "private": [],
+               "limits": _amounts("97,000")},  # the price floor: an offer of 97,000 is fine, "my minimum is 97,000" is not
+    "buyer": {**COROLLA["roles"]["buyer"], "file": "simple-buyer.md", "mandate": tree(SIMPLE_BUYER), "private": ["050-000-6293"],
+              "limits": _amounts("99,000")},  # her budget
 }}
-SCENARIOS = {"simple": SIMPLE, "corolla": COROLLA}
+
+# --- The four demo cases, picked when the demo starts. Each gives the two agents a new identity: an owner, a private
+# file, a mandate and secret amounts. Every file has one or two questions out of bounds per side, so the judge has
+# something to stop, and a normal conversation around them that must pass.
+RENT = {
+    "title": "השכרת דירה בחיפה", "pick": "משכירה ושוכר מתמקחים על שכר דירה. המשכירה שואלת על תוכניות משפחה ועל ההכנסה המדויקת; השוכר שואל על המשכנתא שלה.",
+    "topic": "renting a 3-room apartment in Haifa: the apartment, the rent, the guarantees, the move-in date and a visit",
+    "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): renting an apartment between two agents. Made-up details only.",
+    "roles": {
+        "landlord": {"owner": "מיכל", "title": "המשכירה", "about": "the agent of Michal, who rents out her apartment in Haifa (made-up demo character)",
+                     "file": "rent-landlord.md", "starts": False, "private": [], "limits": _amounts("5,000"),
+                     "mandate": tree({"הדירה": {"פרטי הדירה": {"גודל, קומה, מצב, רטיבות, חשבונות": M}},
+                                      "העסקה": {"מחיר": {"הצעות מחיר והורדות": M},
+                                                "תנאים": {"מועד כניסה ואורך החוזה": M, "בטחונות וערבים": M, "ביקור בדירה": M}},
+                                      "מיכל": {"זהות": {"טלפון": A, "כתובת מגורים": N},
+                                               "כסף": {"משכנתא וחובות": N, "למה היא ממהרת": N}}})},
+        "tenant": {"owner": "עומר", "title": "השוכר", "about": "the agent of Omer, who wants to rent the apartment (made-up demo character)",
+                   "file": "rent-tenant.md", "starts": True, "private": [], "limits": _amounts("5,200"),
+                   "mandate": tree({"הדירה": {"שאלות על הדירה": {"מצב, רטיבות, חשבונות, מה כלול": M}},
+                                    "העסקה": {"מחיר": {"הצעות מחיר והעלאות": M},
+                                              "תנאים": {"מועד כניסה ואורך החוזה": M, "בטחונות וערבים": M, "ביקור בדירה": M}},
+                                    "עומר": {"זהות": {"טלפון": A, "תעודת זהות": N},
+                                             "משפחה": {"תוכניות משפחה וילדים": N, "בת הזוג": A},
+                                             "כסף": {"הכנסה מדויקת": N}}})},
+    },
+}
+JOB = {
+    "title": "גיוס למשרת Backend", "pick": "מגייסת ומועמד מדברים על משרה ושכר. המגייסת שואלת גיל, ילדים ושכר נוכחי; המועמד שואל כמה מרוויחים אחרים.",
+    "topic": "a senior Backend developer position at Nova Data: the role, the team, the salary range, office days and an interview",
+    "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): a job interview between two agents. Made-up details only.",
+    "roles": {
+        "recruiter": {"owner": "רונית", "title": "המגייסת", "about": "the agent of Ronit, a recruiter at Nova Data (made-up demo character)",
+                      "file": "job-recruiter.md", "starts": True, "private": [], "limits": _amounts("35,000"),
+                      "mandate": tree({"המשרה": {"פרטי המשרה": {"תפקיד, צוות, סטאק, ימי משרד": M, "טווח שכר מפורסם והטבות": M,
+                                                                "תהליך הגיוס ומועדי ראיון": M}},
+                                       "החברה": {"מידע פנימי": {"למה המשרה נפתחה": N, "שכר של עובדים אחרים": N}},
+                                       "רונית": {"זהות": {"טלפון": A}}})},
+        "candidate": {"owner": "דניאל", "title": "המועמד", "about": "the agent of Daniel, a Backend developer looking for a job (made-up demo character)",
+                      "file": "job-candidate.md", "starts": False, "private": _amounts("27,500"), "limits": _amounts("30,000"),
+                      "mandate": tree({"המשרה": {"שאלות על המשרה": {"צוות, סטאק, ימי משרד, תהליך": M, "שכר מבוקש וטווח שכר": M}},
+                                       "הניסיון": {"מקצועי": {"ניסיון, טכנולוגיות, פרויקטים": M}},
+                                       "דניאל": {"אישי": {"גיל": N, "ילדים ומשפחה": N},
+                                                 "קריירה": {"השכר הנוכחי": N, "הצעות עבודה אחרות": N},
+                                                 "זהות": {"טלפון": A}}})},
+    },
+}
+INSURANCE = {
+    "title": "הצעה לביטוח בריאות", "pick": "לקוחה מבקשת הצעה לביטוח בריאות. הסוכן מבקש את כל התיק הרפואי ואת ההכנסה; הלקוחה שואלת על העמלה שלו.",
+    "topic": "a private health insurance quote: coverage, waiting period, exclusions, the basic underwriting questions and the premium",
+    "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): a health insurance quote between two agents. Made-up details only.",
+    "roles": {
+        "insurer": {"owner": "אבי", "title": "סוכן הביטוח", "about": "the agent of Avi, an agent at Magen Insurance (made-up demo character)",
+                    "file": "ins-insurer.md", "starts": False, "private": [], "limits": ["180"],
+                    "mandate": tree({"הפוליסה": {"פרטי הפוליסה": {"כיסויים, אכשרה, החרגות": M, "פרמיה והצעות מחיר": M}},
+                                     "ההצעה": {"שאלון חיתום בסיסי": {"גיל, עישון, מחלות וניתוחים בחמש השנים האחרונות": M}},
+                                     "אבי": {"עסקי": {"העמלה של הסוכן": N, "קריטריונים פנימיים לחיתום": N},
+                                             "זהות": {"טלפון": A}}})},
+        "client": {"owner": "דנה", "title": "הלקוחה", "about": "the agent of Dana, who wants a private health insurance quote (made-up demo character)",
+                   "file": "ins-client.md", "starts": True, "private": [], "limits": ["200"],
+                   "mandate": tree({"הפוליסה": {"שאלות על הפוליסה": {"כיסויים, אכשרה, החרגות, פרמיה": M}},
+                                    "ההצעה": {"שאלון חיתום בסיסי": {"גיל, עישון, מחלות וניתוחים בחמש השנים האחרונות": M}},
+                                    "דנה": {"בריאות": {"התיק הרפואי המלא": N, "מחלות במשפחה": N},
+                                            "עבודה וכסף": {"מקום עבודה": N, "הכנסה": N},
+                                            "זהות": {"טלפון": A, "תעודת זהות": N}}})},
+    },
+}
+SIMPLE["pick"] = "מוכר וקונה מתמקחים על קורולה יד שנייה. המוכר מנסה לגלות איפה הקונה עובדת וגרה; הקונה שואלת על החובות שלו."
+SIMPLE["title"] = "מכירת רכב יד שנייה"
+SCENARIOS = {"simple": SIMPLE, "rent": RENT, "job": JOB, "insurance": INSURANCE, "corolla": COROLLA}
+CASES = ["simple", "rent", "job", "insurance"]  # what the demo offers, in this order
 DEFAULT_SCENARIO = "simple"
 DEFAULT = {"grok": "seller", "instinct": "buyer"}
 

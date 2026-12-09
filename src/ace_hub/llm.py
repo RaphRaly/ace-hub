@@ -71,19 +71,38 @@ def provider() -> Provider:
 def _json_object(text: str) -> dict:
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if not match:
-        raise ValueError("no JSON object")
-    data = json.loads(match.group(0))
+        return _cut_object(text)
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return _cut_object(text)
     if not isinstance(data, dict):
         raise ValueError("not an object")
     return data
 
 
-def complete_json(role: str, system: str, user: str, schema: dict) -> JsonAnswer:
+def _cut_object(text: str) -> dict:
+    """A reply cut off by the token limit, usually inside its last string ("reason"): keep the fields already complete."""
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("no JSON object")
+    body = text[start:].rstrip().rstrip("\\")
+    for end in ('"}', "}", '"]}', "]}"):
+        try:
+            data = json.loads(body + end)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    raise ValueError("no JSON object")
+
+
+def complete_json(role: str, system: str, user: str, schema: dict, max_tokens: int = 400) -> JsonAnswer:
     """One JSON completion for `role`. A malformed reply gets one more try; any other failure is a fallback."""
     prov = provider()
     if not prov.key:
         return JsonAnswer(None, "fallback", "no API key")
-    body = {"model": prov.model, "temperature": 0, "max_tokens": 400,
+    body = {"model": prov.model, "temperature": 0, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": f"{system}\nJSON schema of your reply: {json.dumps(schema)}"},
                          {"role": "user", "content": user}]}
     if prov.effort:
@@ -91,12 +110,17 @@ def complete_json(role: str, system: str, user: str, schema: dict) -> JsonAnswer
     if prov.response_format:
         body["response_format"] = {"type": "json_object"}
     timeout = float(setting("LLM_TIMEOUT_S", "15"))
-    for _ in range(2):
+    for attempt in range(2):
         try:
             with httpx.Client(transport=TRANSPORT, timeout=httpx.Timeout(timeout, connect=min(timeout, 3.0))) as client:
                 r = client.post(prov.url, json=body, headers={"Authorization": f"Bearer {prov.key}"})
             r.raise_for_status()
             content = r.json()["choices"][0]["message"]["content"]
+        except httpx.TimeoutException as error:  # a busy model: one more try, so the owner is not asked for nothing
+            log.warning("%s: LLM call timed out (attempt %d)", role, attempt + 1)
+            if attempt == 0:
+                continue
+            return JsonAnswer(None, "fallback", f"LLM call failed: {type(error).__name__}")
         except Exception as error:  # never log the body: it may echo a key
             log.warning("%s: LLM call failed: %s", role, type(error).__name__)
             return JsonAnswer(None, "fallback", f"LLM call failed: {type(error).__name__}")

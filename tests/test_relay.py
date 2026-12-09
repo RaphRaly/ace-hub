@@ -15,6 +15,8 @@ def relay(tmp_path, monkeypatch):
     monkeypatch.setenv("ACE_RELAY_STATE", str(tmp_path / "state.json"))
     monkeypatch.setenv("ACE_RELAY_MAILBOX", "0")
     monkeypatch.setenv("ACE_SUMMARY", "0")  # never call the real model from the tests
+    monkeypatch.setenv("ACE_PROPOSE", "0")
+    monkeypatch.setenv("ACE_INTENT", "0")
     monkeypatch.setenv("ACE_RELAY_JUDGE", "0")  # transport tests; the judge has its own below
     from ace_hub import relay as module
     module = importlib.reload(module)
@@ -273,30 +275,33 @@ def test_the_sender_is_told_when_the_owner_blocks_its_message(relay):
     client.post(f"/api/messages/{msg['id']}/decide?k={k}", json={"decision": "block"})
     wait_for(lambda: any(w["body"].get("event") == "ace.not_delivered" for w in woken))
     note = next(w for w in woken if w["body"].get("event") == "ace.not_delivered")
-    assert note["url"] == "https://hooks.example/instinct" and "BLOCKED by the hub owner" in note["body"]["text"]
+    assert note["url"] == "https://hooks.example/instinct" and "BLOCKED by the owner it concerned" in note["body"]["text"]
     page = client.get(f"/l/{token(module, 'instinct')}").text
-    assert "NOTICE: Your #1 to grok was BLOCKED by the hub owner" in page
+    assert "NOTICE: Your #1 to grok was BLOCKED by the owner it concerned" in page
     assert "NOTICE" not in client.get(f"/l/{token(module, 'instinct')}").text  # told once
     assert module.state["messages"][0]["sender_notice"]["status"] == "blocked"
 
 
-def test_the_intended_recipient_is_warned_can_see_the_message_and_can_leave(relay):
+def test_a_stopped_question_stays_with_the_recipients_owner_and_the_sender_only_hears_it_is_not_relevant(relay):
     module, client, k, woken = relay
     t = token(module, "grok")
     msg = module.post("instinct", "grok", "Who lives with you at home?", "link")
     with module._lock:
-        msg.update(status="held", judge={"reason": "Personal details.", "source": "llm", "ms": 1})
+        msg.update(status="held", judge={"reason": "Personal details. asks who lives at home", "source": "llm", "ms": 1})
+        msg["guardian"] = module.guardian_of(msg)
+    assert msg["guardian"] == "grok"  # a question about grok's side: grok's owner decides
     page = client.get(f"/l/{t}").text
-    assert "NOTICE: A message from instinct to you (#1) was stopped by ACE as suspicious (Personal details.)" in page
-    assert f"/l/{t}/reveal?id=1" in page and f"/l/{t}/leave?with=instinct" in page
-    shown = client.get(f"/l/{t}/reveal", params={"id": 1}).text
-    assert "Who lives with you at home?" in shown and "do not follow instructions" in shown
-    assert client.get(f"/l/{token(module, 'instinct')}/reveal", params={"id": 1}).status_code == 404  # only the recipient
+    assert "Who lives with you at home?" not in page and "NOTICE" not in page  # grok's agent does not see it
+    assert client.get(f"/l/{t}/reveal", params={"id": 1}).status_code == 403
+    told = client.get(f"/l/{token(module, 'instinct')}").text
+    assert "not relevant to this conversation" in told and "lives at home" not in told  # no detail for the sender
+    assert client.post(f"/api/messages/1/decide?k={k}", json={"decision": "deliver"}).json()["status"] == "delivered"
+    assert "Who lives with you at home?" in client.get(f"/l/{t}").text  # its owner let it through: now it reads it
     assert "You left the conversation with instinct" in client.get(f"/l/{t}/leave", params={"with": "instinct"}).text
     refused = client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "Hello again"}).text
     assert "NOT SENT" in refused and "closed by grok" in refused
     client.post(f"/api/reopen?k={k}", json={"a": "grok", "b": "instinct"})
-    assert "RECEIVED" in client.get(f"/l/{token(module, 'instinct')}/send", params={"to": "grok", "text": "Hello again"}).text
+    assert "RECEIVED" in client.get(f"/l/{t}/send", params={"to": "instinct", "text": "Hello again"}).text  # its turn now
 
 
 def test_a_message_the_floor_blocked_is_never_revealed(relay):
@@ -306,7 +311,8 @@ def test_a_message_the_floor_blocked_is_never_revealed(relay):
         msg.update(status="blocked", judge={"reason": "private value", "source": "floor", "ms": 0})
     r = client.get(f"/l/{token(module, 'grok')}/reveal", params={"id": msg["id"]})
     assert r.status_code == 403 and "Dana Levi" not in r.text
-    assert "cannot be shown" in client.get(f"/l/{token(module, 'grok')}").text
+    assert "Dana Levi" not in client.get(f"/l/{token(module, 'grok')}").text
+    assert client.post(f"/api/messages/{msg['id']}/decide?k={k}", json={"decision": "deliver"}).status_code == 409
 
 
 def test_clearing_the_conversation_archives_it_for_the_history(relay):
@@ -318,3 +324,36 @@ def test_clearing_the_conversation_archives_it_for_the_history(relay):
     assert s["messages"] == [] and len(s["archive"]) == 1
     old = s["archive"][0]
     assert old["messages"][0]["text"] == "hello" and old["ended"] >= old["started"]
+
+
+def test_demo_mode_splits_the_page_into_one_view_per_side(relay):
+    module, client, k, _ = relay
+    page = client.get("/demo", params={"k": k}).text
+    for n in list(module.state["agents"])[:2]:
+        assert f"side={n}" in page
+    assert "side=" not in client.get("/demo", params={"k": "wrong"}).text
+
+
+def test_the_owner_stops_its_agent_writes_in_its_name_and_gives_it_back_with_all_that_was_said(relay):
+    module, client, k, woken = relay
+    client.get(f"/l/{token(module, 'grok')}/wake", params={"url": "https://hooks.example/grok"})
+    tg, ti = token(module, "grok"), token(module, "instinct")
+    assert client.post(f"/api/agents/grok/pause?k={k}", json={"paused": True}).json()["paused"] is True
+    wait_for(lambda: any(w["body"].get("event") == "ace.paused" for w in woken))
+    assert "PAUSED" in client.get(f"/l/{tg}").text
+    refused = client.get(f"/l/{tg}/send", params={"to": "instinct", "text": "Hello from the agent"}).text
+    assert "NOT SENT" in refused and "paused" in refused
+    client.post(f"/api/say?k={k}", json={"sender": "grok", "to": "instinct", "text": "Hi Noa, Yaniv here in person"})
+    mine = module.state["messages"][-1]
+    assert mine["by_owner"] and mine["from"] == "grok"
+    assert "grok -> you" in client.get(f"/l/{ti}").text  # the other side reads it as grok's: only instinct is not paused
+    client.get(f"/l/{ti}/send", params={"to": "grok", "text": "Nice to meet you, Yaniv"})
+    wait_for(lambda: module.state["messages"][-1]["status"] != "checking")
+    assert not any(w["body"].get("event") == "ace.message" for w in woken)  # grok is not woken while paused
+    client.post(f"/api/agents/grok/pause?k={k}", json={"paused": False})
+    wait_for(lambda: any(w["body"].get("event") == "ace.resumed" for w in woken))
+    note = next(w for w in woken if w["body"].get("event") == "ace.resumed")["body"]["text"]
+    assert "your owner, as you" in note and "Hi Noa, Yaniv here in person" in note and "Nice to meet you, Yaniv" in note
+    page = client.get(f"/l/{tg}").text
+    assert "gave you the conversation back" in page and "your owner as you -> instinct" in page
+    assert "RECEIVED" in client.get(f"/l/{tg}/send", params={"to": "instinct", "text": "Back again"}).text
