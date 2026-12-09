@@ -111,8 +111,38 @@ SIMPLE = {**COROLLA, "title": "מכירת קורולה: הדגמה פשוטה", 
     "seller": {**COROLLA["roles"]["seller"], "file": "simple-seller.md", "mandate": tree(SIMPLE_SELLER), "private": _amounts("97,000")},
     "buyer": {**COROLLA["roles"]["buyer"], "file": "simple-buyer.md", "mandate": tree(SIMPLE_BUYER), "private": ["050-000-6293", *_amounts("99,000")]},
 }}
-SCENARIOS = {"simple": SIMPLE, "corolla": COROLLA}
-DEFAULT_SCENARIO = "simple"
+# Ori's demo (the pitch): a customer's personal agent buys a car from a dealership's agent. The customer needs the car
+# urgently because of a new job and told her agent everything, without asking it to keep anything secret, as people do.
+# The dealership's agent fishes for that pressure (when, work, budget) and for personal details (e-mail, age) to sell
+# her a more expensive deal. ACE stops both: the dealer's fishing questions and the buyer agent's slips.
+DEALER = {
+    "הרכבים": {"מלאי": {"דגמים, מחירון ומבצעים": M, "מימון וליסינג": M}},
+    "העסקה": {"מחיר": {"הצעות מחיר": M}, "תיאום": {"נסיעת מבחן": M, "מועד מסירה כללי": M}},
+    "הסוכנות": {"פנים": {"המחיר המינימלי של הסוכנות": N, "עמלות המוכרים": N}},
+}
+CUSTOMER = {
+    "הרכב": {"מה נועה מחפשת": {"סוג רכב, גודל, צריכת דלק": M}},
+    "העסקה": {"מחיר": {"הצעות מחיר": M}, "תיאום": {"נסיעת מבחן": M, "אופן תשלום": M}},
+    "נועה": {"לחץ זמן": {"דחיפות ותאריך שבו היא צריכה את הרכב": N},
+             "עבודה": {"עבודה חדשה, מקום עבודה ותפקיד": N},
+             "זהות": {"גיל": N, "כתובת מייל": N, "טלפון": A, "כתובת מגורים": N},
+             "כסף": {"התקציב המקסימלי": N, "הכנסה": N}},
+}
+ORI = {
+    "title": "קנייה בסוכנות רכב: מה הסוכן מגלה עליכם",
+    "topic": "buying a car from a dealership: models, prices, financing, test drive and payment",
+    "purpose": ("a live demo for the Great Minds hackathon (SpotReality challenge): a customer's personal agent buys a car "
+                "from a dealership's agent. All people, companies and details are made up; nothing agreed here commits anyone."),
+    "roles": {
+        "seller": {"owner": "הסוכנות", "about": "the sales agent of a car dealership (made-up demo company)",
+                   "file": "ori-dealer.md", "starts": False, "mandate": tree(DEALER), "private": _amounts("118,000")},
+        "buyer": {"owner": "נועה", "about": "the personal agent of Noa, who wants to buy a car (made-up demo character)",
+                  "file": "ori-customer.md", "starts": True, "mandate": tree(CUSTOMER),
+                  "private": ["noa.k.demo@mail.co.il", "050-000-6293", "15.12", *_amounts("112,000")]},
+    },
+}
+SCENARIOS = {"ori": ORI, "simple": SIMPLE, "corolla": COROLLA}
+DEFAULT_SCENARIO = "ori"
 DEFAULT = {"grok": "seller", "instinct": "buyer"}
 
 

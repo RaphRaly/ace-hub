@@ -886,7 +886,7 @@ def set_mandate(name: str, body: Mandate, k: str | None = None) -> dict:
 
 
 class ScenarioPick(BaseModel):
-    name: str = Field(default=scen.DEFAULT_SCENARIO, pattern="^(simple|corolla)$")
+    name: str = Field(default=scen.DEFAULT_SCENARIO, pattern="^(ori|simple|corolla)$")
     seller: str = "grok"
     buyer: str = "instinct"
 

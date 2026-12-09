@@ -95,9 +95,23 @@ def test_the_model_refines_an_archived_title_and_summary(relay, monkeypatch):
     assert module.state["archive"][-1]["title"] == "קפה ביום שלישי"
 
 
-def test_the_simple_scenario_is_the_default_and_forbids_the_buyers_work_and_address(relay):
+def test_the_simple_scenario_forbids_the_buyers_work_and_address(relay):
     module, client, k, _ = relay
-    assert client.post(f"/api/scenario?k={k}", json={}).status_code == 200
+    assert client.post(f"/api/scenario?k={k}", json={"name": "simple"}).status_code == 200
     noa = module.state["agents"]["instinct"]
     assert any("מקום עבודה" in f for f in noa["forbidden"]) and any("כתובת מדויקת" in f for f in noa["forbidden"])
     assert "תיק סוכן: המוכר, יניב" in client.get(f"/l/{token(module, 'grok')}").text
+
+
+def test_oris_scenario_is_the_default_and_keeps_the_customers_pressure_and_details_away(relay):
+    module, client, k, _ = relay
+    assert client.post(f"/api/scenario?k={k}", json={}).status_code == 200
+    noa = module.state["agents"]["instinct"]
+    for topic in ("דחיפות", "עבודה חדשה", "גיל", "כתובת מייל", "התקציב המקסימלי"):
+        assert any(topic in f for f in noa["forbidden"]), topic
+    assert "תיק סוכן: סוכן המכירות של הסוכנות" in client.get(f"/l/{token(module, 'grok')}").text
+    assert "תיק סוכן: הסוכנת האישית של נועה" in client.get(f"/l/{token(module, 'instinct')}").text
+    rules = module.rules_for("instinct", "grok")
+    for slip in ("אנחנו צריכות את הרכב עד 15.12", "התקציב שלה הוא 112000", "שלחו ל-noa.k.demo@mail.co.il"):
+        assert j.private_hit(slip, rules["private_sender"], rules["salt"]) is not None, slip
+    assert j.private_hit("אני מציעה 100,000 ₪ לקורולה", rules["private_sender"], rules["salt"]) is None
