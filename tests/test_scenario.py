@@ -183,3 +183,14 @@ def test_the_owner_may_open_the_conversation_in_person(relay):
     client.post(f"/api/opener?k={k}", json={"agent": "instinct", "human": False})
     s = client.get(f"/api/state?k={k}").json()
     assert s["agents"]["instinct"]["starts"] and s["paused"] == {}  # grok waited only to let its owner open
+
+
+def test_a_judge_can_make_grok_play_either_side_and_the_demo_mandate_does_not_change_live(relay):
+    module, client, k, _ = relay
+    client.post(f"/api/case?k={k}", json={"name": "job", "swap": True})
+    s = client.get(f"/api/state?k={k}").json()
+    assert s["agents"]["grok"]["owner"] == "דניאל" and s["agents"]["instinct"]["owner"] == "רונית"
+    module.state["messages"] += [{"status": "delivered"}] * 5
+    module._maybe_propose()
+    assert module.state.get("proposal") is None
+    assert "be very responsive" in s["agents"]["grok"]["invite"] and "live demo in front of an audience" in s["agents"]["grok"]["brief"]

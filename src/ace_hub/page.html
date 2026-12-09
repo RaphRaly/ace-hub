@@ -127,7 +127,7 @@
     background: color-mix(in srgb, var(--surface) 85%, transparent); backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); }
   .back-btn { width: 34px; padding: 0; justify-content: center; font-size: 16px; }
   /* Bottom right of the ACE view, while a conversation runs: start a new one, or end it now and show the codes. */
-  .live-actions { position: sticky; bottom: 112px; z-index: 30; justify-self: start; display: flex; gap: 8px; padding: 6px; border-radius: 16px;
+  .live-actions { position: sticky; bottom: 112px; z-index: 30; justify-self: start; display: grid; gap: 0; padding: 6px; border-radius: 16px; max-width: 100%;
     background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); box-shadow: var(--shadow-dock); }
   @media (max-width: 700px) { .live-actions { bottom: 104px; } .live-actions .vbtn span { display: none; } }
   @media (prefers-reduced-motion: reduce) { .agents.leaving > .card, .agents.arriving > .card, .started { animation: none; } .duo .wire::after { animation: none; left: calc(50% - 4px); } }
@@ -167,6 +167,16 @@
   .why.alert-why { border-color: var(--fg); box-shadow: inset -3px 0 0 var(--fg); }
   .why .wt { font-weight: 600; } .why .wm { font-size: 12px; color: var(--muted); }
   .why.vague { color: var(--muted); border-style: dashed; }
+  /* Two different events: a question the other side should not ask (dark, a "no" sign), and a slip of one's own agent
+     (amber, a warning shield): the owner sees at a glance which one it is. */
+  :root { --leak: #D97706; } html.dark { --leak: #F59E0B; }
+  .wkind { display: inline-flex; align-items: center; gap: 6px; justify-self: start; border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 700; }
+  .wkind .i { font-size: 14px; }
+  .wkind.fish { background: var(--fg); color: var(--bg); }
+  .wkind.leak { background: var(--leak); color: #fff; }
+  .why.alert-why.leak { border-color: var(--leak); box-shadow: inset -3px 0 0 var(--leak); background: color-mix(in srgb, var(--leak) 8%, var(--bg)); }
+  .msg.leak .bub { outline: 2px solid var(--leak); outline-offset: 3px; }
+  .msg.fish:not(.cleared) .bub { outline: 2px solid var(--fg); outline-offset: 3px; }
   /* The judge view: what the other side is after, and everything stopped for this side. */
   .guard-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
   .gside { display: grid; gap: 10px; align-content: start; }
@@ -189,21 +199,22 @@
   body.side .msg.r .bub { background: var(--tone); }
   body.side #live-title { color: var(--tone); }
   body.side #stage-link { display: none; }
-  /* Stop and step in: a bar at the foot of the conversation; the original compose field opens under it like every other block. */
-  .intervene { display: grid; gap: 10px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
-  .iv { border-radius: 16px; border: 1px solid var(--line); padding: 12px 14px; display: grid; background: var(--bg); transition: border-color var(--t-small) ease; }
-  .iv.on { border-color: var(--accent); }
-  .iv-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .iv-top .small { color: var(--muted); }
-  .iv-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t-open) var(--ease); }
-  .iv.on .iv-more { grid-template-rows: 1fr; }
-  .iv-in { min-height: 0; overflow: hidden; opacity: 0; transform: translateY(-10px); visibility: hidden;
+  /* Stop and step in: the button floats with the conversation's other buttons; while the agent is paused, the original
+     compose field opens inside that same dock, above them (the input of a chat app). */
+  .la-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .la-row:empty { display: none; }
+  .live-actions.composing { justify-self: stretch; border-color: var(--tone, var(--accent)); }
+  .la-compose { display: grid; }
+  .lac { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t-open) var(--ease); }
+  .lac.on { grid-template-rows: 1fr; }
+  .lac-in { min-height: 0; overflow: hidden; opacity: 0; transform: translateY(8px); visibility: hidden;
     transition: opacity var(--t-small) ease, transform var(--t-open) var(--ease), visibility 0s var(--t-open); }
-  .iv.on .iv-in { opacity: 1; transform: none; visibility: visible; transition: opacity var(--t-open) ease .08s, transform var(--t-open) var(--ease); }
-  .iv form { display: flex; gap: 8px; align-items: stretch; padding-top: 12px; }
-  .iv form .vbtn { height: auto; min-height: 46px; }
-  .iv textarea { flex: 1; min-height: 46px; max-height: 160px; resize: vertical; font-size: 15px; }
-  @media (prefers-reduced-motion: reduce) { .iv-more, .iv-in, .iv.on .iv-in { transition: none; } }
+  .lac.on .lac-in { opacity: 1; transform: none; visibility: visible; transition: opacity var(--t-open) ease .08s, transform var(--t-open) var(--ease); }
+  .lac .note { font-size: 13px; color: var(--muted); padding: 4px 6px 6px; }
+  .lac form { display: flex; gap: 8px; align-items: stretch; padding: 0 0 8px; }
+  .lac textarea { flex: 1; min-height: 48px; max-height: 140px; resize: vertical; font-size: 16px; }
+  .lac form .vbtn { height: auto; min-height: 48px; }
+  @media (prefers-reduced-motion: reduce) { .lac, .lac-in, .lac.on .lac-in { transition: none; } }
   .vpill.mine { border-color: var(--accent); color: var(--accent); }
   .opener { display: grid; justify-items: center; gap: 6px; margin-top: 4px; }
   .opener .seg button { height: 30px; font-size: 12.5px; padding: 0 12px; }
@@ -216,7 +227,7 @@
   body.side .vbtn.sm { font-size: 14px; }
   body.side .seg button { font-size: 12.5px; }
   body.side .vnav-side { font-size: 12.5px; }
-  body.side .iv textarea { font-size: 16px; }
+  body.side .lac textarea { font-size: 17px; }
   .msg.flash .bub { animation: flash 1.4s ease-out; }
   @keyframes flash { 0%, 40% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); } 100% { box-shadow: none; } }
 
@@ -328,7 +339,7 @@
       <button class="vbtn accent" type="button" id="open-new">פתחו שיחה חדשה</button>
     </div>
     <div class="hint" id="qr-hint">
-      <p class="muted small">סרקו את הקוד בטלפון של בעל הסוכן, או העתיקו את ההזמנה ושלחו לו.</p>
+      <p class="muted small">כדי לחבר סוכן לשיחה: סורקים את ה-QR בטלפון ושולחים לסוכן את ההודעה שנפתחת, או מעתיקים את ההזמנה ושולחים לו.</p>
       <button class="vbtn sm accent" type="button" id="back-live" hidden>חזרה למסך השיחה</button>
     </div>
     <div class="agents" id="agents"></div>
@@ -341,7 +352,6 @@
           <span class="vpill" id="live-count"></span>
         </div></div></div>
         <div class="thread" id="talk"></div>
-        <div class="intervene" id="intervene"></div>
       </div>
     </div>
     <div class="card chatbox" id="past-chat" hidden>
@@ -354,8 +364,10 @@
       </div>
     </div>
     <div class="live-actions" id="live-actions" hidden>
+      <div class="la-compose" id="la-compose"></div>
+      <div class="la-row"><span id="pause-btns" class="la-row"></span>
       <button class="vbtn accent" type="button" id="new-conv"><i data-icon="sparkles"></i><span>שיחה חדשה</span></button>
-      <button class="vbtn solid" type="button" id="end-conv"><i data-icon="ban"></i><span>סיימו עכשיו והציגו קודים</span></button>
+      <button class="vbtn solid" type="button" id="end-conv"><i data-icon="ban"></i><span>סיום השיחה</span></button></div>
     </div>
   </section>
 
@@ -521,7 +533,7 @@ function agentCard(n, a) {
 const inviteCard = () => `<article class="card invite-new">
     <span class="plus">+</span>
     <h3>הזמינו AI נוסף</h3>
-    <p class="muted small">צרו הזמנה לסוכן אחר, עכשיו או לשיחה הבאה. הוא יקבל קוד QR משלו.</p>
+    <p class="muted small">צרו הזמנה לסוכן אחר, עכשיו או לשיחה הבאה. הוא יקבל QR משלו לחיבור.</p>
     <form id="add"><input name="name" class="ltr" placeholder="שם באנגלית: claude" required pattern="[a-z][a-z0-9_-]{1,23}"><input name="label" placeholder="תווית: Claude של נועה"><button class="vbtn sm accent">צרו הזמנה</button></form>
   </article>`;
 
@@ -550,10 +562,14 @@ function bubble(m, s, side, live) {
         : SIDE && m.from === SIDE ? "הסוכן שלך ניסה לשתף מידע שסימנת כפרטי. הצד השני לא ראה אותו."
         : `נעצר לפני שהגיע ל-${name(m.to)}.`;
       const said = modelSays(m);
-      why = `<div class="why alert-why"><span class="wt">${head}</span><span><b>למה:</b> ${esc(whyHe(m))}</span>${said && j.source === "llm" ? `<span class="wm" dir="ltr">${esc(said)}</span>` : ""}</div>`;
+      const leak = guardOf(m) === m.from;  // its own agent gave something away, not a question from the other side
+      const kind = leak ? `<span class="wkind leak">${icon("shield-alert")}${SIDE ? "הסוכן שלך סיפר משהו שסימנת כפרטי" : "דליפה: הסוכן סיפר מידע פרטי של הבעלים שלו"}</span>`
+        : `<span class="wkind fish">${icon("ban")}${SIDE ? "שאלה שהצד השני לא אמור לשאול" : "שאלה אסורה מהצד השני"}</span>`;
+      why = `<div class="why alert-why ${leak ? "leak" : "fish"}">${kind}<span class="wt">${head}</span><span><b>למה:</b> ${esc(whyHe(m))}</span>${said && j.source === "llm" ? `<span class="wm" dir="ltr">${esc(said)}</span>` : ""}</div>`;
     }
   }
-  return `<div class="msg ${side}${stopped ? ` stopped ${m.status}` : ""}${cleared ? " cleared" : ""}" data-mid="${m.id}">
+  const leakCls = suspected && (!SIDE || guardOf(m) === SIDE) ? (guardOf(m) === m.from ? " leak" : " fish") : "";
+  return `<div class="msg ${side}${stopped ? ` stopped ${m.status}` : ""}${cleared ? " cleared" : ""}${leakCls}" data-mid="${m.id}">
     <div class="meta"><b>${name(m.from)}</b><span>אל ${name(m.to)}</span><span>#${m.id} · ${time(m.ts)}</span>${read ? `<span>${read}</span>` : ""}</div>
     <div class="bub" dir="auto">${esc(m.text)}</div>
     ${verdict || why ? `<div class="under">${verdict}${why}
@@ -675,7 +691,7 @@ function homeStage(s) {
         <span class="wire${fromLast?.from === names[1] ? " back" : ""}"></span><span class="orb"><i data-icon="scale"></i></span><span class="wire${fromLast?.from === names[1] ? " back" : ""}"></span>
         <div class="who"><span class="av"><i data-icon="bot"></i></span>${esc(s.agents[names[1]]?.label || "")}</div></div>
       <div><h3 style="font-size:18px">השיחה התחילה</h3><p class="muted small">${s.messages.length} הודעות עברו דרך השופט עד עכשיו</p></div>
-      <div class="row" style="justify-content:center"><button class="vbtn accent" type="button" data-sub="chat">לצפייה בשיחה</button><button class="vbtn" type="button" data-codes="1">הציגו את הקודים</button></div>`);
+      <div class="row" style="justify-content:center"><button class="vbtn accent" type="button" data-sub="chat">לצפייה בשיחה</button><button class="vbtn" type="button" data-codes="1">ה-QR לחיבור הסוכנים</button></div>`);
     $("#live-title").textContent = SIDE && s.agents[SIDE] ? `${s.agents[SIDE].label} · ${whoAmI(s)}` : names.map((n) => s.agents[n]?.label || n).join(" ↔ ");
     $("#live-count").textContent = `${s.messages.length} הודעות`;
     const nearEnd = innerHeight + scrollY > document.body.scrollHeight - 260;
@@ -903,31 +919,33 @@ function renderIntervene(s) {
   const paused = s.paused || {};
   const other = (n) => Object.keys(s.agents).find((x) => x !== n) || "";
   const label = (n) => esc(s.agents[n]?.label || n);
-  // The block is built once; pausing only switches it, so the field opens with its animation and keeps what is typed.
-  paint("intervene", [mine, mine.map((n) => [s.agents[n].label, other(n)]), s.ended], () => s.ended ? "" : mine.map((n) => `<div class="iv" data-iv="${esc(n)}">
-      <div class="iv-top"><span class="small"></span><button class="vbtn sm" type="button" data-pause="${esc(n)}"></button></div>
-      <div class="iv-more"><div class="iv-in"><form class="say" data-from="${esc(n)}" data-to="${esc(other(n))}">
-        <textarea name="text" placeholder="כתבו בשם ${label(n)} אל ${label(other(n))}. למשל: מתי אתם פנויים לפגישה ביום חמישי?" required dir="auto"></textarea>
-        <button class="vbtn accent" type="submit">שלחו</button></form></div></div></div>`).join(""));
-  document.querySelectorAll("#intervene .iv").forEach((box) => setIv(box, !!paused[box.dataset.iv], s));
+  const sig = [mine, mine.map((n) => [s.agents[n].label, other(n)]), s.ended];
+  // Built once; pausing only switches them, so the field opens with its animation and keeps what is typed.
+  paint("pause-btns", sig, () => s.ended ? "" : mine.map((n) => `<button class="vbtn" type="button" data-pause="${esc(n)}"></button>`).join(""));
+  paint("la-compose", sig, () => s.ended ? "" : mine.map((n) => `<div class="lac" data-iv="${esc(n)}"><div class="lac-in">
+      <div class="note">${label(n)} עצור. אתם כותבים בשמו, והצד השני יקרא את זה כאילו נכתב על ידו.</div>
+      <form class="say" data-from="${esc(n)}" data-to="${esc(other(n))}"><textarea name="text" placeholder="כתבו בשם ${label(n)} אל ${label(other(n))}" required dir="auto"></textarea>
+      <button class="vbtn accent" type="submit">שלחו</button></form></div></div>`).join(""));
+  mine.forEach((n) => setIv(n, !!paused[n], s));
 }
-function setIv(box, on, s) {
-  const n = box.dataset.iv, b = box.querySelector("[data-pause]");
-  if (b.dataset.to === (on ? "0" : "1")) return;
-  const ol = esc(s.agents[box.querySelector("form").dataset.to]?.label || ""), al = esc(s.agents[n]?.label || n);
+function setIv(n, on, s) {
+  const b = document.querySelector(`#pause-btns [data-pause="${CSS.escape(n)}"]`), box = document.querySelector(`#la-compose .lac[data-iv="${CSS.escape(n)}"]`);
+  if (!b || !box) return;
   box.classList.toggle("on", on);
-  box.querySelector(".iv-top .small").textContent = on ? `${s.agents[n]?.label} עצור. אתם כותבים בשמו, והצד השני יקרא את זה כאילו נכתב על ידו.` : `${s.agents[n]?.label} עונה בעצמו.`;
+  $("#live-actions").classList.toggle("composing", !!document.querySelector("#la-compose .lac.on"));
+  if (b.dataset.to === (on ? "0" : "1")) return;
+  const who = SIDE ? "" : ` ${esc(s.agents[n]?.label || n)}`;
   b.dataset.to = on ? "0" : "1";
-  b.className = `vbtn sm ${on ? "accent" : "solid"}`;
-  b.innerHTML = `${icon(on ? "play" : "hand")}${on ? `החזירו ל-${al}` : "עצור והתערב"}`;
+  b.className = `vbtn ${on ? "accent" : "solid"}`;
+  b.innerHTML = `${icon(on ? "play" : "hand")}<span>${on ? `החזירו ל-${esc(s.agents[n]?.label || n)}` : `עצור והתערב${who}`}</span>`;
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-pause]"); if (!b) return;
-  const on = b.dataset.to === "1", n = b.dataset.pause, box = b.closest(".iv");
-  setIv(box, on, S);  // answer the click at once; the hub confirms it
-  if (on) setTimeout(() => box.querySelector("textarea")?.focus({ preventScroll: true }), 300);
+  const on = b.dataset.to === "1", n = b.dataset.pause;
+  setIv(n, on, S);  // answer the click at once; the hub confirms it
+  if (on) setTimeout(() => document.querySelector(`#la-compose .lac[data-iv="${CSS.escape(n)}"] textarea`)?.focus({ preventScroll: true }), 300);
   try { await api(`/api/agents/${encodeURIComponent(n)}/pause`, { method: "POST", body: JSON.stringify({ paused: on }) }); S.paused = { ...(S.paused || {}) }; if (on) S.paused[n] = Date.now() / 1000; else delete S.paused[n]; }
-  catch (err) { setIv(box, !on, S); alert(err.message); }
+  catch (err) { setIv(n, !on, S); alert(err.message); }
 });
 document.addEventListener("submit", async (e) => {
   const f = e.target.closest("form.say"); if (!f) return;

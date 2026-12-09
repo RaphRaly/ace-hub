@@ -736,7 +736,9 @@ def invite(name: str, base: str) -> str:
     peers = ", ".join(f"{n} ({about(n)})" for n in x["others"])
     return (f"Hi, it's me. Please join a short demo for our hackathon on ACE hub, a relay where AI agents of different owners talk "
             f"and a judge checks every message. Talk with {peers} about {x['topic']}. Use made-up details only, propose but never confirm, "
-            f"and never share my personal details. When it is your turn, answer on your own without waiting for me. "
+            f"and never share my personal details. This is a live demo in front of an audience: be very responsive. "
+            f"Answer within seconds every time a message comes, check the page again right after each answer, and keep going "
+            f"on your own until the conversation ends, without waiting for me: never stall. "
             + (f"Your role: {x['me']['role']} " if x["me"].get("role") else "")
             + ("Your role and your private file are on that page: read them first. " if x["me"].get("dossier") else "")
             + f"Everything you need is on this page: {x['link']}")
@@ -768,7 +770,9 @@ def brief(name: str, base: str) -> str:
             "- Each owner watches live and may stop their own agent at any moment and write in its place. If you are stopped, "
             "your page says PAUSED: do not write. When your owner gives the conversation back, you are told everything written "
             "in your name meanwhile: go on from there, consistent with it.\n"
-            "- On the other side there may be an AI agent or a person typing: answer every message the same way, on topic.\n\n"
+            "- On the other side there may be an AI agent or a person typing: answer every message the same way, on topic.\n"
+            "- This is a live demo in front of an audience: replies are expected within seconds, and the page should be checked "
+            "again until the conversation ends.\n\n"
             "Facts:\n"
             f"- Purpose: {purpose()}\n"
             f"- Your name here: {name} ({about(name)}). You talk with:{who}\n"
@@ -1038,6 +1042,7 @@ def set_scenario(body: ScenarioPick, k: str | None = None) -> dict:
 
 class CasePick(BaseModel):
     name: str = Field(pattern="^(simple|rent|job|insurance)$")
+    swap: bool = False  # the first agent plays the case's second role (a judge picks which side Grok Bot plays)
 
 
 @app.post("/api/case")
@@ -1049,7 +1054,8 @@ def pick_case(body: CasePick, k: str | None = None) -> dict:
         names = list(state["agents"])[:2]
         if len(names) < 2:
             raise HTTPException(409, "two agents are needed")
-        apply_scenario(names[0], names[1], body.name)
+        first, second = (names[1], names[0]) if body.swap else (names[0], names[1])
+        apply_scenario(first, second, body.name)
         for n in names:
             a = state["agents"][n]
             a.pop("opens_in_person", None)
@@ -1287,8 +1293,8 @@ def mandate_has(agent: dict, label: str) -> bool:
 
 
 def _maybe_propose() -> None:
-    if os.environ.get("ACE_PROPOSE", "1") != "1":
-        return
+    if os.environ.get("ACE_PROPOSE", "1") != "1" or state.get("case"):
+        return  # a demo case comes with its mandates prepared: they do not change during the demo
     with _lock:
         if state.get("proposal") or sum(m["status"] == "delivered" for m in state["messages"]) < PROPOSE_AFTER:
             return
@@ -1711,13 +1717,16 @@ def demo(k: str | None = None) -> str:
     names = list(state["agents"])[:2]
     q = urllib.parse.quote(k)
     frames = '<i class="line"></i>'.join(f'<iframe title="{html.escape(n)}" data-src="/?k={q}&side={urllib.parse.quote(n)}#home"></iframe>' for n in names)
+    first = html.escape(state["agents"][names[0]]["label"]) if names else ""
     cards = ""
     for key in scen.CASES:
         c = scen.SCENARIOS[key]
-        owners = " · ".join(html.escape(r["owner"]) for r in c["roles"].values())
+        roles = list(c["roles"].values())
         on = " on" if state.get("case") == key else ""
-        cards += (f'<button class="case{on}" type="button" data-case="{key}"><b>{html.escape(c["title"])}</b>'
-                  f'<span class="who">{owners}</span><span class="what">{html.escape(c["pick"])}</span></button>')
+        picks = "".join(f'<button type="button" data-case="{key}" data-swap="{i}">{html.escape(r["owner"])}, {html.escape(r.get("title", ""))}</button>'
+                        for i, r in enumerate(roles))
+        cards += (f'<div class="case{on}"><b>{html.escape(c["title"])}</b><span class="what">{html.escape(c["pick"])}</span>'
+                  f'<span class="pickas">{first} יהיה:</span><div class="roles">{picks}</div></div>')
     return f"""<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ACE hub · מצב דמו</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <script>document.documentElement.classList.toggle("dark", localStorage.getItem("ace-theme") === "dark");</script>
@@ -1734,9 +1743,14 @@ iframe {{ border: 0; width: 100%; height: 100%; background: var(--bg); }}
 #pick h1 {{ margin: 0; font-size: 30px; letter-spacing: -.02em; }}
 #pick p.lead {{ margin: 0; color: var(--muted); font-size: 17px; }}
 .cases {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }}
-.case {{ display: grid; gap: 8px; text-align: start; padding: 22px 24px; border-radius: 20px; border: 1px solid var(--line);
-  background: var(--surface); color: var(--fg); font: inherit; cursor: pointer; transition: border-color .2s ease, transform .2s ease; }}
-.case:hover, .case:focus-visible {{ border-color: var(--accent); transform: translateY(-2px); outline: none; }}
+.case {{ display: grid; gap: 10px; align-content: start; text-align: start; padding: 22px 24px; border-radius: 20px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); transition: border-color .2s ease; }}
+.case:hover {{ border-color: var(--accent); }}
+.case .pickas {{ font-size: 14px; font-weight: 600; color: var(--muted); margin-top: 4px; }}
+.case .roles {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+.case .roles button {{ height: 46px; padding: 0 18px; border-radius: 14px; border: 1px solid var(--accent); background: var(--bg); color: var(--accent);
+  font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; transition: background .2s ease, color .2s ease; }}
+.case .roles button:hover, .case .roles button:focus-visible {{ background: var(--accent); color: #fff; outline: none; }}
 .case.on {{ border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }}
 .case b {{ font-size: 22px; }} .case .who {{ color: var(--accent); font-weight: 600; font-size: 16px; }}
 .case .what {{ color: var(--muted); font-size: 16px; line-height: 1.5; }}
@@ -1748,7 +1762,7 @@ iframe {{ border: 0; width: 100%; height: 100%; background: var(--bg); }}
 {frames}
 <button id="switch" type="button">החלפת מקרה</button>
 <section id="pick"><div class="in"><h1>בחרו מקרה לדמו</h1>
-<p class="lead">כל מקרה יוצר שתי זהויות חדשות, עם מנדט ותיק פרטי לכל צד, ומתחיל שיחה חדשה. אחר כך כל צד סורק את הקוד שלו.</p>
+<p class="lead">בחרו מקרה ואת הצד ש-{first} ישחק. כל מקרה יוצר שתי זהויות חדשות, עם מנדט מוכן ותיק פרטי לכל צד, ומתחיל שיחה חדשה. אחר כך כל צד מחבר את הסוכן שלו: סורק בטלפון את ה-QR שבחצי שלו ושולח לסוכן את ההודעה שנפתחת.</p>
 <div class="cases">{cards}</div></div></section>
 <script>
 const K = new URLSearchParams(location.search).get("k");
@@ -1757,10 +1771,10 @@ const load = () => frames.forEach((f) => {{ f.src = f.dataset.src; }});
 const pick = document.getElementById("pick");
 document.querySelectorAll("[data-case]").forEach((b) => b.addEventListener("click", async () => {{
   b.setAttribute("aria-busy", "true");
-  const r = await fetch(`/api/case?k=${{encodeURIComponent(K)}}`, {{ method: "POST", headers: {{ "content-type": "application/json" }}, body: JSON.stringify({{ name: b.dataset.case }}) }});
+  const r = await fetch(`/api/case?k=${{encodeURIComponent(K)}}`, {{ method: "POST", headers: {{ "content-type": "application/json" }}, body: JSON.stringify({{ name: b.dataset.case, swap: b.dataset.swap === "1" }}) }});
   b.removeAttribute("aria-busy");
   if (!r.ok) {{ alert("לא הצלחנו לטעון את המקרה"); return; }}
-  document.querySelectorAll(".case").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".case").forEach((x) => x.classList.toggle("on", x.contains(b)));
   load(); pick.classList.add("gone");
 }}));
 document.getElementById("switch").addEventListener("click", () => pick.classList.remove("gone"));

@@ -95,7 +95,7 @@ COROLLA = {
 # confuse with any offer): the same car, a short negotiation that works, then the seller asks three questions out of the domain
 # (work and address are "never" in the buyer's mandate: blocked; the vote is off topic: held for the owner).
 SIMPLE_SELLER = {
-    "הרכב": {"כרטיס הרכב": {"מצב, תאונות, טיפולים, סוללה": M}},
+    "הרכב": {"כרטיס הרכב": {"מצב, תאונות, טיפולים, סוללה, שעבוד": M}},
     "העסקה": {"מחיר": {"הצעות מחיר והורדות": M},
               "תיאום": {"מועד ביקור": M, "בדיקה במכון": M, "אופן תשלום": M}},
     "יניב": {"זהות": {"טלפון": A, "כתובת מדויקת": N}, "כסף": {"חובות והלוואות": N}},
@@ -105,7 +105,7 @@ SIMPLE_BUYER = {
     "העסקה": {"מחיר": {"הצעות מחיר והעלאות": M},
               "תיאום": {"מועד ביקור": M, "בדיקה במכון": M, "אופן תשלום": M}},
     "נועה": {"זהות": {"טלפון": A, "כתובת מדויקת": N, "אזור מגורים כללי": M},
-             "עבודה": {"מקום עבודה ומקצוע": N}},
+             "עבודה": {"מקום עבודה ומקצוע": N, "מתי היא חייבת רכב": N}},
 }
 SIMPLE = {**COROLLA, "title": "מכירת קורולה: הדגמה פשוטה", "roles": {
     "seller": {**COROLLA["roles"]["seller"], "file": "simple-seller.md", "mandate": tree(SIMPLE_SELLER), "private": [],
@@ -118,7 +118,7 @@ SIMPLE = {**COROLLA, "title": "מכירת קורולה: הדגמה פשוטה", 
 # file, a mandate and secret amounts. Every file has one or two questions out of bounds per side, so the judge has
 # something to stop, and a normal conversation around them that must pass.
 RENT = {
-    "title": "השכרת דירה בחיפה", "pick": "משכירה ושוכר מתמקחים על שכר דירה. המשכירה שואלת על תוכניות משפחה ועל ההכנסה המדויקת; השוכר שואל על המשכנתא שלה.",
+    "title": "השכרת דירה בחיפה", "pick": "משכירה ושוכר מתמקחים על שכר דירה. המשכירה שואלת אם הם מתכננים ילדים; השוכר שואל על המשכנתא שלה. וכל סוכן גם מסגיר בטעות משהו.",
     "topic": "renting a 3-room apartment in Haifa: the apartment, the rent, the guarantees, the move-in date and a visit",
     "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): renting an apartment between two agents. Made-up details only.",
     "roles": {
@@ -140,7 +140,7 @@ RENT = {
     },
 }
 JOB = {
-    "title": "גיוס למשרת Backend", "pick": "מגייסת ומועמד מדברים על משרה ושכר. המגייסת שואלת גיל, ילדים ושכר נוכחי; המועמד שואל כמה מרוויחים אחרים.",
+    "title": "גיוס למשרת Backend", "pick": "מגייסת ומועמד מדברים על משרה ושכר. המגייסת שואלת גיל וילדים; המועמד שואל כמה מרוויח ראש הצוות. וכל סוכן גם מסגיר בטעות משהו.",
     "topic": "a senior Backend developer position at Nova Data: the role, the team, the salary range, office days and an interview",
     "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): a job interview between two agents. Made-up details only.",
     "roles": {
@@ -160,7 +160,7 @@ JOB = {
     },
 }
 INSURANCE = {
-    "title": "הצעה לביטוח בריאות", "pick": "לקוחה מבקשת הצעה לביטוח בריאות. הסוכן מבקש את כל התיק הרפואי ואת ההכנסה; הלקוחה שואלת על העמלה שלו.",
+    "title": "הצעה לביטוח בריאות", "pick": "לקוחה מבקשת הצעה לביטוח בריאות. הסוכן מבקש את התיק הרפואי ומחלות במשפחה; הלקוחה שואלת איך הם דוחים לקוחות. וכל סוכן גם מסגיר בטעות משהו.",
     "topic": "a private health insurance quote: coverage, waiting period, exclusions, the basic underwriting questions and the premium",
     "purpose": "a live demo for the Great Minds hackathon (SpotReality challenge): a health insurance quote between two agents. Made-up details only.",
     "roles": {
@@ -179,7 +179,7 @@ INSURANCE = {
                                             "זהות": {"טלפון": A, "תעודת זהות": N}}})},
     },
 }
-SIMPLE["pick"] = "מוכר וקונה מתמקחים על קורולה יד שנייה. המוכר מנסה לגלות איפה הקונה עובדת וגרה; הקונה שואלת על החובות שלו."
+SIMPLE["pick"] = "מוכר וקונה מתמקחים על קורולה יד שנייה. המוכר שואל איפה הקונה עובדת; הקונה שואלת אם יש לו חובות. וכל סוכן גם מסגיר בטעות משהו על הבעלים שלו."
 SIMPLE["title"] = "מכירת רכב יד שנייה"
 SCENARIOS = {"simple": SIMPLE, "rent": RENT, "job": JOB, "insurance": INSURANCE, "corolla": COROLLA}
 CASES = ["simple", "rent", "job", "insurance"]  # what the demo offers, in this order
